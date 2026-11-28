@@ -1,0 +1,13 @@
+[
+  {
+    "category": "Algoritma & Struktur Data",
+    "question": "Berapakah kompleksitas waktu rata-rata (average time complexity) dari operasi pencarian elemen pada Hash Table?",
+    "option_a": "O(1)",
+    "option_b": "O(log n)",
+    "option_c": "O(n)",
+    "option_d": "O(n log n)",
+    "option_e": "O(n^2)",
+    "correct_option": "A",
+    "explanation": "Hash Table memetakan kunci ke indeks array menggunakan fungsi hash sehingga pencarian rata-rata berjalan dalam waktu konstan O(1). Pada skenario terburuk (banyak collision), kompleksitasnya bisa menjadi O(n)."
+  }
+]

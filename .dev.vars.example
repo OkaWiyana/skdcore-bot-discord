@@ -1,0 +1,5 @@
+DISCORD_PUBLIC_KEY="your_discord_application_public_key"
+DISCORD_BOT_TOKEN="your_discord_bot_token"
+DISCORD_CHANNEL_ID="target_discord_channel_id"
+ADMIN_SECRET="change_this_to_a_strong_secret"
+WORKER_URL="http://127.0.0.1:8787"

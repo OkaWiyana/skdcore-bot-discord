@@ -1,0 +1,14 @@
+name = "discord-quiz-bot"
+main = "src/index.ts"
+compatibility_date = "2025-05-01"
+
+[[d1_databases]]
+binding = "quiz_db"
+database_name = "quiz-db"
+database_id = "8db491e4-f30a-490b-a5e0-220bf4da4b77"
+
+# Set secrets via `wrangler secret put <NAME>` (or in .dev.vars for local dev):
+# - DISCORD_PUBLIC_KEY
+# - DISCORD_BOT_TOKEN
+# - DISCORD_CHANNEL_ID
+# - ADMIN_SECRET

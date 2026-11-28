@@ -1,0 +1,28 @@
+{
+  "name": "discord-quiz-bot",
+  "version": "1.0.0",
+  "description": "Serverless Discord quiz feed bot powered by Cloudflare Workers and Cloudflare D1",
+  "private": true,
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "db:init:local": "wrangler d1 execute quiz-db --local --file=./schema.sql",
+    "db:init:remote": "wrangler d1 execute quiz-db --remote --file=./schema.sql",
+    "db:migrate:v2:local": "wrangler d1 execute quiz-db --local --file=./migrations/0002_v2.sql",
+    "db:migrate:v2:remote": "wrangler d1 execute quiz-db --remote --file=./migrations/0002_v2.sql",
+    "db:migrate:v3:local": "wrangler d1 execute quiz-db --local --file=./migrations/0003_security_slug.sql",
+    "db:migrate:v3:remote": "wrangler d1 execute quiz-db --remote --file=./migrations/0003_security_slug.sql",
+    "upload": "tsx scripts/upload.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "discord-interactions": "^4.4.0"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261123.1",
+    "@types/node": "^22.15.0",
+    "tsx": "^4.19.4",
+    "typescript": "^5.8.3",
+    "wrangler": "^4.16.0"
+  }
+}
