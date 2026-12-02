@@ -6,6 +6,7 @@ import {
 } from "discord-interactions";
 import {
   buildEphemeralFeedbackData,
+  buildMentionPayload,
   buildQuestionComponents,
   buildQuestionEmbeds,
   computeStats,
@@ -20,6 +21,7 @@ import {
 import {
   DiscordInteraction,
   Env,
+  MentionTarget,
   OptionLetter,
   QuestionInput,
   QuestionRow,
@@ -28,6 +30,7 @@ import {
 } from "./types";
 
 const VALID_OPTIONS: readonly OptionLetter[] = ["A", "B", "C", "D", "E"];
+const VALID_MENTIONS: readonly MentionTarget[] = ["none", "everyone", "here", "role"];
 const ALLOWED_IMAGE_TYPES = new Set([
   "image/png",
   "image/jpeg",
@@ -168,6 +171,13 @@ function validateQuestionInput(raw: unknown, index: number): QuestionInput {
     );
   }
 
+  const mentionRaw = optStr("mention")?.toLowerCase() ?? "none";
+  if (!VALID_MENTIONS.includes(mentionRaw as MentionTarget)) {
+    throw new Error(
+      `Item #${index + 1}: "mention" harus salah satu dari none, everyone, here, atau role.`
+    );
+  }
+
   return {
     category: optStr("category"),
     question: reqStr("question"),
@@ -186,6 +196,8 @@ function validateQuestionInput(raw: unknown, index: number): QuestionInput {
       obj.explanation_image_url,
       "explanation_image_url"
     ),
+    mention: mentionRaw as MentionTarget,
+    mention_role_id: optStr("mention_role_id"),
   };
 }
 
@@ -236,6 +248,10 @@ async function createAndPublishQuestion(
   env: Env,
   origin: string
 ): Promise<{ id: number; slug: string; channel_id: string; message_id: string }> {
+  const mentionData = buildMentionPayload(
+    input.mention ?? "none",
+    input.mention_role_id ?? env.DISCORD_PING_ROLE_ID
+  );
   const db = getDb(env);
   const slug = generateRandomSlug();
   const insertResult = await db
@@ -268,6 +284,7 @@ async function createAndPublishQuestion(
 
   const initialStats = computeStats(0, 0);
   const payload = {
+    ...mentionData,
     embeds: buildQuestionEmbeds(insertResult, initialStats, origin),
     components: buildQuestionComponents(insertResult),
   };

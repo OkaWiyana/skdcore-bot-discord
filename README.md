@@ -41,7 +41,7 @@ Saat ini arsitektur bot dirancang untuk **1 instansi bot per server/channel (Sel
 2. Pada tab **General Information**, salin **Public Key** (`DISCORD_PUBLIC_KEY`).
 3. Pada tab **Bot**:
    - Klik **Reset Token** dan salin token (`DISCORD_BOT_TOKEN`).
-   - Invite bot ke server Discord Anda melalui **OAuth2 -> URL Generator** dengan scope `bot` dan permission: `View Channels`, `Send Messages`, `Embed Links`, `Read Message History`.
+   - Invite bot ke server Discord Anda melalui **OAuth2 -> URL Generator** dengan scope `bot` dan permission: `View Channels`, `Send Messages`, `Embed Links`, `Read Message History`, dan `Mention @everyone, @here, and All Roles` (jika ingin memakai ping notifikasi).
 4. Aktifkan Developer Mode di Discord (User Settings -> Advanced -> Developer Mode), klik kanan channel target feed soal, lalu pilih **Copy Channel ID** (`DISCORD_CHANNEL_ID`).
 
 ### 2. Install Dependencies & Buat Database D1
@@ -78,6 +78,8 @@ npx wrangler secret put DISCORD_PUBLIC_KEY
 npx wrangler secret put DISCORD_BOT_TOKEN
 npx wrangler secret put DISCORD_CHANNEL_ID
 npx wrangler secret put ADMIN_SECRET
+# Opsional: jika ingin ping role khusus secara default
+# npx wrangler secret put DISCORD_PING_ROLE_ID
 ```
 
 Deploy Worker:

@@ -4,10 +4,12 @@ export interface Env {
   DISCORD_PUBLIC_KEY: string;
   DISCORD_BOT_TOKEN: string;
   DISCORD_CHANNEL_ID: string;
+  DISCORD_PING_ROLE_ID?: string;
   ADMIN_SECRET: string;
 }
 
 export type OptionLetter = "A" | "B" | "C" | "D" | "E";
+export type MentionTarget = "none" | "everyone" | "here" | "role";
 
 export interface QuestionInput {
   category?: string | null;
@@ -21,6 +23,8 @@ export interface QuestionInput {
   correct_option: OptionLetter;
   explanation: string;
   explanation_image_url?: string | null;
+  mention?: MentionTarget;
+  mention_role_id?: string | null;
 }
 
 export interface QuestionRow {

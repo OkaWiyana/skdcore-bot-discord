@@ -1,6 +1,39 @@
-import { OptionLetter, QuestionRow, StatsSummary } from "./types";
+import { MentionTarget, OptionLetter, QuestionRow, StatsSummary } from "./types";
 
 const DISCORD_API_BASE = "https://discord.com/api/v10";
+
+export function buildMentionPayload(
+  mention: MentionTarget = "none",
+  roleId?: string | null
+): { content?: string; allowed_mentions: Record<string, unknown> } {
+  if (mention === "everyone") {
+    return {
+      content: "@everyone Soal latihan baru sudah tersedia!",
+      allowed_mentions: { parse: ["everyone"] },
+    };
+  }
+  if (mention === "here") {
+    return {
+      content: "@here Soal latihan baru sudah tersedia!",
+      allowed_mentions: { parse: ["everyone"] },
+    };
+  }
+  if (mention === "role") {
+    const cleanRoleId = (roleId ?? "").trim();
+    if (!/^\d{15,25}$/.test(cleanRoleId)) {
+      throw new Error(
+        "ID Role Discord tidak valid. Isi Role ID berupa angka (atau set secret DISCORD_PING_ROLE_ID)."
+      );
+    }
+    return {
+      content: `<@&${cleanRoleId}> Soal latihan baru sudah tersedia!`,
+      allowed_mentions: { roles: [cleanRoleId] },
+    };
+  }
+  return {
+    allowed_mentions: { parse: [] },
+  };
+}
 
 const SUPERSCRIPT_MAP: Record<string, string> = {
   "0": "⁰",

@@ -276,7 +276,8 @@ export function renderAdminPage(): string {
 
     input[type="text"],
     input[type="url"],
-    textarea {
+    textarea,
+    select {
       width: 100%;
       min-height: 44px;
       padding: 11px 14px;
@@ -291,13 +292,15 @@ export function renderAdminPage(): string {
 
     input[type="text"]:hover,
     input[type="url"]:hover,
-    textarea:hover {
+    textarea:hover,
+    select:hover {
       border-color: var(--border-control);
     }
 
     input[type="text"]:focus,
     input[type="url"]:focus,
-    textarea:focus {
+    textarea:focus,
+    select:focus {
       border-color: var(--accent);
       box-shadow: 0 0 0 3px var(--accent-soft);
       outline: none;
@@ -1079,6 +1082,22 @@ export function renderAdminPage(): string {
               </div>
             </div>
 
+            <div class="field">
+              <div class="field-header">
+                <label for="mentionSelect">Notifikasi Channel Discord</label>
+                <span class="hint-text">Pastikan bot punya izin Mention Everyone di channel</span>
+              </div>
+              <select id="mentionSelect">
+                <option value="none">Tanpa Ping Notifikasi</option>
+                <option value="everyone">@everyone (Semua member di channel)</option>
+                <option value="here">@here (Member yang sedang online)</option>
+                <option value="role">Role Khusus (Role ID / DISCORD_PING_ROLE_ID)</option>
+              </select>
+              <div id="mentionRoleIdWrap" class="url-fallback panel-hidden">
+                <input id="mentionRoleId" type="text" placeholder="Role ID angka (opsional jika sudah set secret DISCORD_PING_ROLE_ID)" />
+              </div>
+            </div>
+
             <button id="submitBtn" class="btn btn-primary" style="width:100%;" type="submit">Simpan &amp; Kirim ke Discord</button>
             <div id="formStatus" class="status-box" role="status" aria-live="polite"></div>
           </form>
@@ -1103,6 +1122,7 @@ export function renderAdminPage(): string {
 
           <div id="previewDiscordPane">
             <div class="discord-mock">
+              <div id="prevDiscPing" class="panel-hidden" style="margin-bottom:8px;font-size:0.88rem;color:#dbdee1;"></div>
               <div id="prevDiscEmbed" class="discord-embed">
                 <div id="prevDiscTitle" class="discord-title">Latihan Soal · TIU</div>
                 <div id="prevDiscDesc" class="discord-desc"></div>
@@ -1641,6 +1661,42 @@ export function renderAdminPage(): string {
         updateLivePreview();
       });
 
+      var mentionSelect = document.getElementById("mentionSelect");
+      var mentionRoleIdWrap = document.getElementById("mentionRoleIdWrap");
+      var mentionRoleIdInput = document.getElementById("mentionRoleId");
+      var savedMention = localStorage.getItem("quiz_mention") || "none";
+      var savedRoleId = localStorage.getItem("quiz_mention_role") || "";
+      if (["none", "everyone", "here", "role"].indexOf(savedMention) !== -1) {
+        mentionSelect.value = savedMention;
+      }
+      if (savedRoleId) mentionRoleIdInput.value = savedRoleId;
+
+      function syncMentionUi() {
+        var val = mentionSelect.value;
+        mentionRoleIdWrap.classList.toggle("panel-hidden", val !== "role");
+        localStorage.setItem("quiz_mention", val);
+        var pingEl = document.getElementById("prevDiscPing");
+        if (val === "everyone") {
+          pingEl.textContent = "@everyone Soal latihan baru sudah tersedia!";
+          pingEl.classList.remove("panel-hidden");
+        } else if (val === "here") {
+          pingEl.textContent = "@here Soal latihan baru sudah tersedia!";
+          pingEl.classList.remove("panel-hidden");
+        } else if (val === "role") {
+          var rid = mentionRoleIdInput.value.trim();
+          pingEl.textContent = (rid ? "@Role(" + rid + ")" : "@Role") + " Soal latihan baru sudah tersedia!";
+          pingEl.classList.remove("panel-hidden");
+        } else {
+          pingEl.classList.add("panel-hidden");
+        }
+      }
+      mentionSelect.addEventListener("change", syncMentionUi);
+      mentionRoleIdInput.addEventListener("input", function () {
+        localStorage.setItem("quiz_mention_role", mentionRoleIdInput.value.trim());
+        syncMentionUi();
+      });
+      syncMentionUi();
+
       // Publish single question
       document.getElementById("quizForm").addEventListener("submit", async function (e) {
         e.preventDefault();
@@ -1670,7 +1726,9 @@ export function renderAdminPage(): string {
           option_e: document.getElementById("option_e").value.trim() || null,
           correct_option: hiddenCorrect.value || "A",
           explanation: document.getElementById("explanation").value.trim(),
-          explanation_image_url: document.getElementById("explanationImageUrl").value.trim() || null
+          explanation_image_url: document.getElementById("explanationImageUrl").value.trim() || null,
+          mention: mentionSelect.value || "none",
+          mention_role_id: mentionSelect.value === "role" ? (mentionRoleIdInput.value.trim() || null) : null
         };
 
         try {

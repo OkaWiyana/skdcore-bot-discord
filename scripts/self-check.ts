@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import {
   buildEphemeralFeedbackData,
+  buildMentionPayload,
   buildQuestionComponents,
   buildQuestionEmbeds,
   computeStats,
@@ -86,5 +87,15 @@ assert.equal(
   feedback.components[0].components[0].url,
   "https://quiz.example.workers.dev/q/a1b2c3d4e5f6a7b8c9d0"
 );
+
+assert.deepEqual(buildMentionPayload("none"), { allowed_mentions: { parse: [] } });
+assert.deepEqual(buildMentionPayload("everyone"), {
+  content: "@everyone Soal latihan baru sudah tersedia!",
+  allowed_mentions: { parse: ["everyone"] },
+});
+assert.deepEqual(buildMentionPayload("role", "123456789012345678"), {
+  content: "<@&123456789012345678> Soal latihan baru sudah tersedia!",
+  allowed_mentions: { roles: ["123456789012345678"] },
+});
 
 console.log("All assertions passed.");
