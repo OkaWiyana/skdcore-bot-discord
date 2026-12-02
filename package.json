@@ -12,6 +12,8 @@
     "db:migrate:v2:remote": "wrangler d1 execute quiz-db --remote --file=./migrations/0002_v2.sql",
     "db:migrate:v3:local": "wrangler d1 execute quiz-db --local --file=./migrations/0003_security_slug.sql",
     "db:migrate:v3:remote": "wrangler d1 execute quiz-db --remote --file=./migrations/0003_security_slug.sql",
+    "db:migrate:v4:local": "wrangler d1 execute quiz-db --local --file=./migrations/0004_v4_cpns_features.sql",
+    "db:migrate:v4:remote": "wrangler d1 execute quiz-db --remote --file=./migrations/0004_v4_cpns_features.sql",
     "upload": "tsx scripts/upload.ts",
     "typecheck": "tsc --noEmit"
   },

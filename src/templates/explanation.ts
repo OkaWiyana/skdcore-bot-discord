@@ -1,4 +1,8 @@
-import { getAvailableOptions, resolveAbsoluteUrl } from "../discord";
+import {
+  getAvailableOptions,
+  getOptionScore,
+  resolveAbsoluteUrl,
+} from "../discord";
 import { QuestionRow, StatsSummary } from "../types";
 import {
   KATEX_HEAD_TAGS,
@@ -38,9 +42,12 @@ export function renderExplanationPage(params: {
   if (question.category?.trim()) {
     metaParts.push(escapeHtmlServer(question.category.trim()));
   }
+  const isTkp = question.question_type === "tkp";
   metaParts.push(question.is_closed === 1 ? "Status: Ditutup" : "Status: Terbuka");
   metaParts.push(
-    `Statistik: Benar ${stats.correctPct}%, Salah ${stats.wrongPct}% (${stats.total} peserta)`
+    isTkp
+      ? `Statistik: Rata-rata ${stats.avgScore}/5, Skor 5: ${stats.correctPct}% (${stats.total} peserta)`
+      : `Statistik: Benar ${stats.correctPct}%, Salah ${stats.wrongPct}% (${stats.total} peserta)`
   );
 
   const headingText = question.category?.trim()
@@ -259,12 +266,20 @@ export function renderExplanationPage(params: {
       <ul class="options-list">
         ${options
           .map((opt) => {
-            const isKey = opt.letter === question.correct_option;
+            const pts = getOptionScore(question, opt.letter);
+            const isKey = isTkp ? pts === 5 : opt.letter === question.correct_option;
+            const tag = isTkp
+              ? `<span class="key-tag" style="${
+                  isKey ? "" : "color:var(--ink-muted);font-weight:600;"
+                }">${pts} poin${isKey ? " (Tertinggi)" : ""}</span>`
+              : isKey
+              ? '<span class="key-tag">Kunci Jawaban</span>'
+              : "";
             return `<li class="option-item${isKey ? " is-key" : ""}">
               <span class="option-key">${opt.letter}</span>
               <div class="option-body">
                 <div id="opt-${opt.letter}" class="rich-prose"></div>
-                ${isKey ? '<span class="key-tag">Kunci Jawaban</span>' : ""}
+                ${tag}
               </div>
             </li>`;
           })
@@ -274,7 +289,11 @@ export function renderExplanationPage(params: {
       <section class="explanation-box" aria-labelledby="pembahasanHeading">
         <div class="explanation-header">
           <h2 id="pembahasanHeading">Pembahasan Lengkap</h2>
-          <span class="answer-summary">Kunci: Opsi ${question.correct_option}</span>
+          <span class="answer-summary">${
+            isTkp
+              ? `Poin Tertinggi (5): Opsi ${question.correct_option}`
+              : `Kunci: Opsi ${question.correct_option}`
+          }</span>
         </div>
         <div id="explanationContent" class="rich-prose"></div>
         ${

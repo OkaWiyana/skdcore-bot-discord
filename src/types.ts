@@ -5,14 +5,26 @@ export interface Env {
   DISCORD_BOT_TOKEN: string;
   DISCORD_CHANNEL_ID: string;
   DISCORD_PING_ROLE_ID?: string;
+  DISCORD_APPLICATION_ID?: string;
+  PUBLIC_URL?: string;
   ADMIN_SECRET: string;
 }
 
 export type OptionLetter = "A" | "B" | "C" | "D" | "E";
+export type QuestionType = "standard" | "tkp";
 export type MentionTarget = "none" | "everyone" | "here" | "role";
+
+export interface OptionScores {
+  A: number;
+  B: number;
+  C: number;
+  D: number;
+  E: number;
+}
 
 export interface QuestionInput {
   category?: string | null;
+  question_type?: QuestionType;
   question: string;
   question_image_url?: string | null;
   option_a: string;
@@ -20,9 +32,11 @@ export interface QuestionInput {
   option_c: string;
   option_d: string;
   option_e?: string | null;
-  correct_option: OptionLetter;
+  scores?: Partial<OptionScores>;
+  correct_option?: OptionLetter;
   explanation: string;
   explanation_image_url?: string | null;
+  duration_hours?: number | null;
   mention?: MentionTarget;
   mention_role_id?: string | null;
 }
@@ -31,6 +45,7 @@ export interface QuestionRow {
   id: number;
   slug: string;
   category: string | null;
+  question_type: QuestionType;
   question: string;
   question_image_url: string | null;
   option_a: string;
@@ -38,10 +53,17 @@ export interface QuestionRow {
   option_c: string;
   option_d: string;
   option_e: string | null;
+  score_a: number;
+  score_b: number;
+  score_c: number;
+  score_d: number;
+  score_e: number;
   correct_option: OptionLetter;
   explanation: string;
   explanation_image_url: string | null;
   is_closed: number;
+  closes_at: string | null;
+  public_origin: string | null;
   channel_id: string | null;
   message_id: string | null;
   created_at: string;
@@ -50,6 +72,7 @@ export interface QuestionRow {
 export interface QuestionWithStats extends QuestionRow {
   total_votes: number;
   correct_votes: number;
+  total_points: number;
 }
 
 export interface VoteRow {
@@ -59,6 +82,7 @@ export interface VoteRow {
   username: string | null;
   selected_option: OptionLetter;
   is_correct: number;
+  points: number;
   created_at: string;
 }
 
@@ -67,13 +91,34 @@ export interface StatsSummary {
   correctCount: number;
   correctPct: number;
   wrongPct: number;
+  avgScore: number;
+}
+
+export interface LeaderboardEntry {
+  user_id: string;
+  username: string | null;
+  total_points: number;
+  correct_count: number;
+  answered_count: number;
+}
+
+export interface CategoryStatEntry {
+  category: string;
+  answered_count: number;
+  correct_count: number;
+  total_points: number;
 }
 
 export interface DiscordInteraction {
   type: number;
   data?: {
+    name?: string;
     custom_id?: string;
     component_type?: number;
+    options?: Array<{
+      name: string;
+      value?: string | number | boolean;
+    }>;
   };
   member?: {
     nick?: string;

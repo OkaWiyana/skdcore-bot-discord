@@ -15,9 +15,13 @@ Bot kuis latihan serverless untuk Discord yang berjalan di **Cloudflare Workers 
   - Mendukung gambar pada soal maupun pembahasan (drag & drop / `Ctrl+V` screenshot, otomatis dikompres ke WebP di browser, disimpan di D1 `/media/:id`, maks. 750 KB, atau pakai URL eksternal).
   - Pembahasan di Discord menampilkan teks + blok `[langkah]` sejajar + tabel monospace, disertai tombol **Buka Pembahasan & Rumus** ke halaman web `/q/<slug>` dengan rendering **KaTeX** (pecahan, pangkat, akar), tabel HTML, dan mode terang/gelap.
   - Slug `/q/<slug>` dibuat acak (20 karakter hex) agar soal dan kunci jawaban tidak bisa ditebak secara berurutan.
+- **Penilaian Standar & TKP Skala 1–5**: Mendukung soal TIU/TWK (`+5` jika benar, `0` jika salah) dan soal **TKP CPNS** dengan bobot poin `1–5` per opsi `A`–`E`.
+- **Leaderboard & Statistik (`/leaderboard`, `/skor`)**: Slash command Discord untuk melihat klasemen poin SKD (semua waktu, 30 hari, 7 hari) dan rincian statistik pribadi per kategori secara ephemeral.
+- **Tutup Otomatis & Rekap Terjadwal**: Pengaturan batas waktu soal (1–72 jam) yang otomatis ditutup oleh Cloudflare Cron Trigger setiap 5 menit dan langsung mengirim embed rekap hasil ke channel.
 - **Panel Admin (`/admin`)**:
-  - Editor soal dengan toolbar simbol matematika sticky, input opsi ala CAT (`Pilih Kunci`), dan pratinjau langsung 3 mode (Embed Discord, Balasan Discord, Halaman Web).
-  - Tab **Daftar Soal & Peserta** untuk melihat daftar akun Discord yang sudah menjawab, distribusi opsi, menutup/membuka kuis (`disabled` tombol Discord), dan menghapus soal.
+  - Editor soal dengan toolbar simbol matematika sticky, mode penilaian Standar/TKP, batas waktu otomatis, notifikasi channel (`@everyone`/`@here`/Role), dan pratinjau langsung 3 mode.
+  - Tab **Daftar Soal & Peserta** untuk mengedit soal & pembahasan yang sudah terbit (langsung sinkron ke Discord), melihat daftar peserta, menutup/membuka kuis, dan menghapus soal.
+  - Tab **Leaderboard & Bot** untuk melihat klasemen dan mendaftarkan slash command `/leaderboard` & `/skor` dengan 1 klik.
 
 ---
 
