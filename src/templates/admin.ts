@@ -276,7 +276,8 @@ export function renderAdminPage(): string {
 
     input[type="text"],
     input[type="url"],
-    textarea {
+    textarea,
+    select {
       width: 100%;
       min-height: 44px;
       padding: 11px 14px;
@@ -291,13 +292,15 @@ export function renderAdminPage(): string {
 
     input[type="text"]:hover,
     input[type="url"]:hover,
-    textarea:hover {
+    textarea:hover,
+    select:hover {
       border-color: var(--border-control);
     }
 
     input[type="text"]:focus,
     input[type="url"]:focus,
-    textarea:focus {
+    textarea:focus,
+    select:focus {
       border-color: var(--accent);
       box-shadow: 0 0 0 3px var(--accent-soft);
       outline: none;
@@ -525,6 +528,44 @@ export function renderAdminPage(): string {
     .option-row.is-key .key-pick-btn {
       background: var(--ok);
       color: #ffffff;
+    }
+
+    .score-pick-select {
+      width: auto !important;
+      min-width: 84px;
+      min-height: 36px !important;
+      padding: 4px 10px !important;
+      border-radius: 7px;
+      font-size: 0.82rem !important;
+      font-weight: 700;
+      flex-shrink: 0;
+    }
+
+    .edit-banner {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 14px;
+      margin-bottom: 16px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--accent);
+      background: var(--accent-soft);
+      font-size: 0.88rem;
+      font-weight: 600;
+    }
+
+    .grid-2-compact {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+    }
+
+    @media (max-width: 640px) {
+      .grid-2-compact {
+        grid-template-columns: 1fr;
+      }
     }
 
     @media (max-width: 540px) {
@@ -929,12 +970,20 @@ export function renderAdminPage(): string {
         <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
         Daftar Soal &amp; Peserta
       </button>
+      <button id="tabLeaderboard" class="tab-btn" type="button" role="tab" aria-selected="false" aria-controls="panelLeaderboard">
+        <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/><path d="M4 22h16"/><path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22"/><path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22"/><path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"/></svg>
+        Leaderboard &amp; Bot
+      </button>
     </nav>
 
     <section id="panelCreate" role="tabpanel" aria-labelledby="tabCreate">
       <div class="workspace-grid">
         <div class="card">
-          <h2 class="card-title">Editor Soal Baru</h2>
+          <h2 id="editorHeading" class="card-title">Editor Soal Baru</h2>
+          <div id="editModeBanner" class="edit-banner panel-hidden">
+            <span id="editModeText">Mengedit soal</span>
+            <button id="cancelEditBtn" class="btn btn-sm" type="button">Batal Edit</button>
+          </div>
           <form id="quizForm">
             <div class="field">
               <label>Kategori Soal &amp; Warna Embed Discord</label>
@@ -952,7 +1001,13 @@ export function renderAdminPage(): string {
                   <span class="cat-dot" style="background:#0891B2;"></span>Umum (Teal)
                 </button>
               </div>
-              <input id="category" type="text" value="TIU" placeholder="Atau ketik detail topik, misal: TIU - Deret Angka" />
+              <div class="grid-2-compact">
+                <input id="category" type="text" value="TIU" placeholder="Atau ketik detail topik, misal: TIU - Deret Angka" />
+                <select id="questionTypeSelect" aria-label="Mode penilaian soal">
+                  <option value="standard">Penilaian Standar (Benar +5 / Salah 0)</option>
+                  <option value="tkp">Penilaian TKP (Skala Poin 1 sampai 5)</option>
+                </select>
+              </div>
             </div>
 
             <div class="toolbar-box" aria-label="Alat bantu format dan simbol matematika">
@@ -1021,32 +1076,47 @@ export function renderAdminPage(): string {
             </div>
 
             <div class="field">
-              <label>Pilihan Jawaban (A sampai E) &amp; Kunci Jawaban *</label>
+              <label id="optionsLabel">Pilihan Jawaban (A sampai E) &amp; Kunci Jawaban *</label>
               <div class="options-stack" id="optionsStack">
                 <div class="option-row is-key" data-opt="A">
                   <span class="option-letter">A</span>
                   <input id="option_a" type="text" required placeholder="Isi opsi A" />
                   <button class="key-pick-btn" type="button" data-pick="A">✓ Kunci</button>
+                  <select class="score-pick-select panel-hidden" data-score-opt="A" aria-label="Skor TKP opsi A">
+                    <option value="5" selected>5 poin</option><option value="4">4 poin</option><option value="3">3 poin</option><option value="2">2 poin</option><option value="1">1 poin</option>
+                  </select>
                 </div>
                 <div class="option-row" data-opt="B">
                   <span class="option-letter">B</span>
                   <input id="option_b" type="text" required placeholder="Isi opsi B" />
                   <button class="key-pick-btn" type="button" data-pick="B">Pilih Kunci</button>
+                  <select class="score-pick-select panel-hidden" data-score-opt="B" aria-label="Skor TKP opsi B">
+                    <option value="5">5 poin</option><option value="4" selected>4 poin</option><option value="3">3 poin</option><option value="2">2 poin</option><option value="1">1 poin</option>
+                  </select>
                 </div>
                 <div class="option-row" data-opt="C">
                   <span class="option-letter">C</span>
                   <input id="option_c" type="text" required placeholder="Isi opsi C" />
                   <button class="key-pick-btn" type="button" data-pick="C">Pilih Kunci</button>
+                  <select class="score-pick-select panel-hidden" data-score-opt="C" aria-label="Skor TKP opsi C">
+                    <option value="5">5 poin</option><option value="4">4 poin</option><option value="3" selected>3 poin</option><option value="2">2 poin</option><option value="1">1 poin</option>
+                  </select>
                 </div>
                 <div class="option-row" data-opt="D">
                   <span class="option-letter">D</span>
                   <input id="option_d" type="text" required placeholder="Isi opsi D" />
                   <button class="key-pick-btn" type="button" data-pick="D">Pilih Kunci</button>
+                  <select class="score-pick-select panel-hidden" data-score-opt="D" aria-label="Skor TKP opsi D">
+                    <option value="5">5 poin</option><option value="4">4 poin</option><option value="3">3 poin</option><option value="2" selected>2 poin</option><option value="1">1 poin</option>
+                  </select>
                 </div>
                 <div class="option-row" data-opt="E">
                   <span class="option-letter">E</span>
                   <input id="option_e" type="text" placeholder="Isi opsi E (kosongkan jika hanya A-D)" />
                   <button class="key-pick-btn" type="button" data-pick="E">Pilih Kunci</button>
+                  <select class="score-pick-select panel-hidden" data-score-opt="E" aria-label="Skor TKP opsi E">
+                    <option value="5">5 poin</option><option value="4">4 poin</option><option value="3">3 poin</option><option value="2">2 poin</option><option value="1" selected>1 poin</option>
+                  </select>
                 </div>
               </div>
               <input id="correct_option" type="hidden" value="A" />
@@ -1079,6 +1149,38 @@ export function renderAdminPage(): string {
               </div>
             </div>
 
+            <div class="grid-2-compact field">
+              <div>
+                <div class="field-header">
+                  <label for="mentionSelect">Notifikasi Discord</label>
+                </div>
+                <select id="mentionSelect">
+                  <option value="none">Tanpa Ping Notifikasi</option>
+                  <option value="everyone">@everyone (Semua member)</option>
+                  <option value="here">@here (Yang sedang online)</option>
+                  <option value="role">Role Khusus (Role ID / secret)</option>
+                </select>
+                <div id="mentionRoleIdWrap" class="url-fallback panel-hidden">
+                  <input id="mentionRoleId" type="text" placeholder="Role ID angka (opsional jika sudah set secret)" />
+                </div>
+              </div>
+              <div>
+                <div class="field-header">
+                  <label for="durationSelect">Tutup Otomatis &amp; Rekap</label>
+                </div>
+                <select id="durationSelect">
+                  <option value="">Tanpa Batas Waktu</option>
+                  <option value="1">1 Jam dari sekarang</option>
+                  <option value="6">6 Jam dari sekarang</option>
+                  <option value="12">12 Jam dari sekarang</option>
+                  <option value="24">24 Jam dari sekarang</option>
+                  <option value="48">48 Jam dari sekarang</option>
+                  <option value="72">72 Jam dari sekarang</option>
+                  <option value="keep" class="panel-hidden" id="durationKeepOpt">Pertahankan jadwal lama</option>
+                </select>
+              </div>
+            </div>
+
             <button id="submitBtn" class="btn btn-primary" style="width:100%;" type="submit">Simpan &amp; Kirim ke Discord</button>
             <div id="formStatus" class="status-box" role="status" aria-live="polite"></div>
           </form>
@@ -1103,6 +1205,7 @@ export function renderAdminPage(): string {
 
           <div id="previewDiscordPane">
             <div class="discord-mock">
+              <div id="prevDiscPing" class="panel-hidden" style="margin-bottom:8px;font-size:0.88rem;color:#dbdee1;"></div>
               <div id="prevDiscEmbed" class="discord-embed">
                 <div id="prevDiscTitle" class="discord-title">Latihan Soal · TIU</div>
                 <div id="prevDiscDesc" class="discord-desc"></div>
@@ -1175,10 +1278,16 @@ export function renderAdminPage(): string {
             <h2 class="card-title" style="margin-bottom:2px;">Daftar Soal &amp; Siapa yang Sudah Menjawab</h2>
             <p class="topbar-sub">Klik tombol <strong>Lihat Peserta</strong> pada salah satu soal untuk melihat nama akun Discord, pilihan, dan status benar/salah.</p>
           </div>
-          <button id="refreshQuestionsBtn" class="btn btn-sm" type="button" title="Muat Ulang Data">
-            <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
-            Muat Ulang
-          </button>
+          <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+            <button id="refreshQuestionsBtn" class="btn btn-sm" type="button" title="Muat Ulang Data">
+              <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+              Muat Ulang
+            </button>
+            <button id="resetAllBtn" class="btn btn-sm btn-danger" type="button" title="Hapus semua soal, leaderboard, dan pesan di Discord">
+              <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>
+              Reset Semua
+            </button>
+          </div>
         </div>
 
         <div id="manageState" class="state-banner">
@@ -1222,12 +1331,60 @@ export function renderAdminPage(): string {
               <tr>
                 <th>Peserta Discord</th>
                 <th>Pilihan</th>
-                <th>Status</th>
+                <th>Status &amp; Poin</th>
                 <th>Waktu Jawab (UTC)</th>
               </tr>
             </thead>
             <tbody id="votesTbody"></tbody>
           </table>
+        </div>
+      </div>
+    </section>
+
+    <section id="panelLeaderboard" class="panel-hidden" role="tabpanel" aria-labelledby="tabLeaderboard">
+      <div class="workspace-grid">
+        <div class="card">
+          <div class="manage-toolbar">
+            <div>
+              <h2 class="card-title" style="margin-bottom:2px;">Leaderboard Peserta</h2>
+              <p class="topbar-sub">Peringkat berdasarkan akumulasi poin SKD (TIU/TWK benar = +5, TKP = 1–5 poin).</p>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center;">
+              <select id="leaderboardPeriod" style="width:auto;min-height:40px;padding:6px 12px;" aria-label="Periode leaderboard">
+                <option value="semua">Semua Waktu</option>
+                <option value="bulan">30 Hari Terakhir</option>
+                <option value="minggu">7 Hari Terakhir</option>
+              </select>
+              <button id="refreshLeaderboardBtn" class="btn btn-sm" type="button">Muat Ulang</button>
+            </div>
+          </div>
+
+          <div id="leaderboardState" class="state-banner">
+            <p>Isi ADMIN_SECRET di atas lalu klik Muat Leaderboard.</p>
+            <button id="loadLeaderboardCta" class="btn btn-primary" type="button">Muat Leaderboard</button>
+          </div>
+
+          <div id="leaderboardTableWrap" class="table-wrap panel-hidden">
+            <table>
+              <thead>
+                <tr>
+                  <th>Peringkat</th>
+                  <th>Peserta Discord</th>
+                  <th>Total Poin</th>
+                  <th>Tepat / Skor 5</th>
+                  <th>Dijawab</th>
+                </tr>
+              </thead>
+              <tbody id="leaderboardTbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2 class="card-title">Slash Command Discord</h2>
+          <p class="topbar-sub" style="margin-bottom:14px;">Daftarkan perintah <code>/leaderboard</code> dan <code>/skor</code> agar peserta dapat melihat klasemen dan statistik pribadi langsung di Discord.</p>
+          <button id="registerCommandsBtn" class="btn btn-primary" style="width:100%;" type="button">Daftarkan / Perbarui Slash Commands</button>
+          <div id="registerCommandsStatus" class="status-box" role="status" aria-live="polite"></div>
         </div>
       </div>
     </section>
@@ -1265,22 +1422,29 @@ export function renderAdminPage(): string {
       // Main tabs
       var tabCreate = document.getElementById("tabCreate");
       var tabManage = document.getElementById("tabManage");
+      var tabLeaderboard = document.getElementById("tabLeaderboard");
       var panelCreate = document.getElementById("panelCreate");
       var panelManage = document.getElementById("panelManage");
+      var panelLeaderboard = document.getElementById("panelLeaderboard");
 
       function switchMainTab(target) {
-        var isCreate = target === "create";
-        tabCreate.setAttribute("aria-selected", isCreate ? "true" : "false");
-        tabManage.setAttribute("aria-selected", isCreate ? "false" : "true");
-        panelCreate.classList.toggle("panel-hidden", !isCreate);
-        panelManage.classList.toggle("panel-hidden", isCreate);
-        if (!isCreate && getSecret()) {
+        tabCreate.setAttribute("aria-selected", target === "create" ? "true" : "false");
+        tabManage.setAttribute("aria-selected", target === "manage" ? "true" : "false");
+        tabLeaderboard.setAttribute("aria-selected", target === "leaderboard" ? "true" : "false");
+        panelCreate.classList.toggle("panel-hidden", target !== "create");
+        panelManage.classList.toggle("panel-hidden", target !== "manage");
+        panelLeaderboard.classList.toggle("panel-hidden", target !== "leaderboard");
+        if (target === "manage" && getSecret()) {
           loadQuestions();
+        }
+        if (target === "leaderboard" && getSecret()) {
+          loadLeaderboard();
         }
       }
 
       tabCreate.addEventListener("click", function () { switchMainTab("create"); });
       tabManage.addEventListener("click", function () { switchMainTab("manage"); });
+      tabLeaderboard.addEventListener("click", function () { switchMainTab("leaderboard"); });
 
       // Preview tabs (3 views)
       var prevTabDiscord = document.getElementById("prevTabDiscord");
@@ -1303,8 +1467,11 @@ export function renderAdminPage(): string {
       prevTabDiscordReply.addEventListener("click", function () { switchPreviewTab("reply"); });
       prevTabWeb.addEventListener("click", function () { switchPreviewTab("web"); });
 
-      // Category preset chips
+      // Category preset chips + TKP mode sync
       var categoryInput = document.getElementById("category");
+      var questionTypeSelect = document.getElementById("questionTypeSelect");
+      var durationSelect = document.getElementById("durationSelect");
+      var durationKeepOpt = document.getElementById("durationKeepOpt");
       var catChips = document.querySelectorAll(".cat-chip");
       function syncCatChips() {
         var val = categoryInput.value.trim().toLowerCase();
@@ -1316,7 +1483,14 @@ export function renderAdminPage(): string {
       }
       catChips.forEach(function (chip) {
         chip.addEventListener("click", function () {
-          categoryInput.value = chip.getAttribute("data-cat") || "";
+          var chosen = chip.getAttribute("data-cat") || "";
+          categoryInput.value = chosen;
+          if (chosen.toLowerCase() === "tkp") {
+            questionTypeSelect.value = "tkp";
+          } else {
+            questionTypeSelect.value = "standard";
+          }
+          syncScoringMode();
           syncCatChips();
           updateLivePreview();
         });
@@ -1384,24 +1558,67 @@ export function renderAdminPage(): string {
         });
       });
 
-      // CAT-style inline Pilih Kunci buttons
+      // CAT-style inline Pilih Kunci / TKP 1-5 score selectors
       var hiddenCorrect = document.getElementById("correct_option");
+      function getTkpScores() {
+        var scores = {};
+        document.querySelectorAll(".score-pick-select").forEach(function (sel) {
+          scores[sel.getAttribute("data-score-opt")] = Number(sel.value) || 1;
+        });
+        return scores;
+      }
+
+      function syncScoringMode() {
+        var isTkp = questionTypeSelect.value === "tkp";
+        document.getElementById("optionsLabel").textContent = isTkp
+          ? "Pilihan Jawaban (A sampai E) & Bobot Poin TKP (1–5) *"
+          : "Pilihan Jawaban (A sampai E) & Kunci Jawaban *";
+
+        var scores = getTkpScores();
+        document.querySelectorAll(".option-row").forEach(function (row) {
+          var opt = row.getAttribute("data-opt");
+          var keyBtn = row.querySelector(".key-pick-btn");
+          var scoreSel = row.querySelector(".score-pick-select");
+          if (keyBtn) keyBtn.classList.toggle("panel-hidden", isTkp);
+          if (scoreSel) scoreSel.classList.toggle("panel-hidden", !isTkp);
+          var isKey = isTkp ? scores[opt] === 5 : opt === hiddenCorrect.value;
+          row.classList.toggle("is-key", isKey);
+        });
+      }
+
       function setCorrectOption(letter) {
         hiddenCorrect.value = letter;
         document.querySelectorAll(".option-row").forEach(function (row) {
           var opt = row.getAttribute("data-opt");
           var isKey = opt === letter;
-          row.classList.toggle("is-key", isKey);
+          if (questionTypeSelect.value !== "tkp") {
+            row.classList.toggle("is-key", isKey);
+          }
           var btn = row.querySelector(".key-pick-btn");
           if (btn) btn.textContent = isKey ? "✓ Kunci" : "Pilih Kunci";
         });
         updateLivePreview();
       }
+
       document.querySelectorAll(".key-pick-btn").forEach(function (btn) {
         btn.addEventListener("click", function () {
           setCorrectOption(btn.getAttribute("data-pick") || "A");
         });
       });
+
+      document.querySelectorAll(".score-pick-select").forEach(function (sel) {
+        sel.addEventListener("change", function () {
+          syncScoringMode();
+          updateLivePreview();
+        });
+      });
+
+      questionTypeSelect.addEventListener("change", function () {
+        syncScoringMode();
+        updateLivePreview();
+      });
+      durationSelect.addEventListener("change", updateLivePreview);
+      syncScoringMode();
 
       function syncImagePreview(inputId, previewBoxId, thumbId) {
         var url = document.getElementById(inputId).value.trim();
@@ -1418,6 +1635,8 @@ export function renderAdminPage(): string {
 
       function updateLivePreview() {
         var cat = categoryInput.value.trim();
+        var isTkp = questionTypeSelect.value === "tkp";
+        var scores = getTkpScores();
         var q = document.getElementById("question").value.trim() || "Teks soal akan tampil di sini...";
         var qImg = document.getElementById("questionImageUrl").value.trim();
         var eImg = document.getElementById("explanationImageUrl").value.trim();
@@ -1432,6 +1651,14 @@ export function renderAdminPage(): string {
         ];
         var optE = document.getElementById("option_e").value.trim();
         if (optE) opts.push({ letter: "E", text: optE });
+
+        if (isTkp) {
+          var best = "A";
+          opts.forEach(function (o) {
+            if ((scores[o.letter] || 0) > (scores[best] || 0)) best = o.letter;
+          });
+          key = best;
+        }
 
         // 1. Preview Embed Discord (Channel): 2 stacked embeds when question image exists
         var embedColor = getCategoryHexColor(cat);
@@ -1465,24 +1692,32 @@ export function renderAdminPage(): string {
         }).join("");
 
         // 2. Preview Balasan Pembahasan Discord (Ephemeral)
-        document.getElementById("prevReplyTitle").textContent = "Jawaban Benar (Opsi " + key + ")";
-        document.getElementById("prevReplyDesc").textContent =
-          "Pilihan kamu " + key + " tepat.\\n\\nPembahasan:\\n" + formatDiscordPlainClient(exp);
+        if (isTkp) {
+          var scoreStr = opts.map(function (o) { return o.letter + "(" + (scores[o.letter] || 1) + ")"; }).join(" · ");
+          document.getElementById("prevReplyTitle").textContent = "Skor TKP Kamu: " + (scores[key] || 5) + "/5 (Opsi " + key + ")";
+          document.getElementById("prevReplyDesc").textContent =
+            "Pilihan kamu " + key + " bernilai " + (scores[key] || 5) + " poin.\\nOpsi poin tertinggi (5): " + key + " · Rincian poin: " + scoreStr + "\\n\\nPembahasan:\\n" + formatDiscordPlainClient(exp);
+        } else {
+          document.getElementById("prevReplyTitle").textContent = "Jawaban Benar · +5 Poin (Opsi " + key + ")";
+          document.getElementById("prevReplyDesc").textContent =
+            "Pilihan kamu " + key + " tepat (+5 poin SKD).\\n\\nPembahasan:\\n" + formatDiscordPlainClient(exp);
+        }
         var replyImg = document.getElementById("prevReplyImg");
         if (eImg) { replyImg.src = eImg; replyImg.classList.add("is-visible"); }
         else { replyImg.classList.remove("is-visible"); }
 
-        // 3. Preview Halaman Web (/q/:id)
-        document.getElementById("prevWebMeta").textContent = (cat ? cat + " · " : "") + "Kunci: Opsi " + key;
+        // 3. Preview Halaman Web (/q/:slug)
+        document.getElementById("prevWebMeta").textContent = (cat ? cat + " · " : "") + (isTkp ? "TKP Skala 1–5 · Poin 5: Opsi " + key : "Kunci: Opsi " + key);
         renderRichMath(document.getElementById("prevWebQuestion"), q);
         renderRichMath(document.getElementById("prevWebExplanation"), exp);
 
         var optContainer = document.getElementById("prevWebOptions");
         optContainer.innerHTML = opts.map(function (o) {
+          var badge = isTkp
+            ? ' <span class="mono">(' + (scores[o.letter] || 1) + ' poin)</span>'
+            : (o.letter === key ? ' <span class="status-text-ok">(Kunci)</span>' : "");
           return '<div style="margin:4px 0;"><strong>' + o.letter + ".</strong> " +
-            formatInlineHtml(o.text) +
-            (o.letter === key ? ' <span class="status-text-ok">(Kunci)</span>' : "") +
-            "</div>";
+            formatInlineHtml(o.text) + badge + "</div>";
         }).join("");
         if (typeof window.renderMathInElement === "function") {
           window.renderMathInElement(optContainer, {
@@ -1641,7 +1876,119 @@ export function renderAdminPage(): string {
         updateLivePreview();
       });
 
-      // Publish single question
+      var mentionSelect = document.getElementById("mentionSelect");
+      var mentionRoleIdWrap = document.getElementById("mentionRoleIdWrap");
+      var mentionRoleIdInput = document.getElementById("mentionRoleId");
+      var savedMention = localStorage.getItem("quiz_mention") || "none";
+      var savedRoleId = localStorage.getItem("quiz_mention_role") || "";
+      if (["none", "everyone", "here", "role"].indexOf(savedMention) !== -1) {
+        mentionSelect.value = savedMention;
+      }
+      if (savedRoleId) mentionRoleIdInput.value = savedRoleId;
+
+      function syncMentionUi() {
+        var val = mentionSelect.value;
+        mentionRoleIdWrap.classList.toggle("panel-hidden", val !== "role");
+        localStorage.setItem("quiz_mention", val);
+        var pingEl = document.getElementById("prevDiscPing");
+        if (val === "everyone") {
+          pingEl.textContent = "@everyone Soal latihan baru sudah tersedia!";
+          pingEl.classList.remove("panel-hidden");
+        } else if (val === "here") {
+          pingEl.textContent = "@here Soal latihan baru sudah tersedia!";
+          pingEl.classList.remove("panel-hidden");
+        } else if (val === "role") {
+          var rid = mentionRoleIdInput.value.trim();
+          pingEl.textContent = (rid ? "@Role(" + rid + ")" : "@Role") + " Soal latihan baru sudah tersedia!";
+          pingEl.classList.remove("panel-hidden");
+        } else {
+          pingEl.classList.add("panel-hidden");
+        }
+      }
+      mentionSelect.addEventListener("change", syncMentionUi);
+      mentionRoleIdInput.addEventListener("input", function () {
+        localStorage.setItem("quiz_mention_role", mentionRoleIdInput.value.trim());
+        syncMentionUi();
+      });
+      syncMentionUi();
+
+      var editingQuestionId = null;
+      var cachedQuestionsById = {};
+      var editModeBanner = document.getElementById("editModeBanner");
+      var editModeText = document.getElementById("editModeText");
+      var editorHeading = document.getElementById("editorHeading");
+
+      function resetEditorFields() {
+        ["question", "questionImageUrl", "option_a", "option_b", "option_c", "option_d", "option_e", "explanation", "explanationImageUrl"].forEach(function (id) {
+          document.getElementById(id).value = "";
+        });
+        setCorrectOption("A");
+        var defaultScores = { A: "5", B: "4", C: "3", D: "2", E: "1" };
+        document.querySelectorAll(".score-pick-select").forEach(function (sel) {
+          sel.value = defaultScores[sel.getAttribute("data-score-opt")] || "1";
+        });
+        syncScoringMode();
+      }
+
+      function exitEditMode(clearFields) {
+        editingQuestionId = null;
+        editModeBanner.classList.add("panel-hidden");
+        editorHeading.textContent = "Editor Soal Baru";
+        document.getElementById("submitBtn").textContent = "Simpan & Kirim ke Discord";
+        durationKeepOpt.classList.add("panel-hidden");
+        if (durationSelect.value === "keep") durationSelect.value = "";
+        mentionSelect.disabled = false;
+        if (clearFields) resetEditorFields();
+        updateLivePreview();
+      }
+
+      function startEditQuestion(q) {
+        editingQuestionId = q.id;
+        editModeBanner.classList.remove("panel-hidden");
+        editModeText.textContent = "Sedang mengedit Soal #" + q.id + " (perubahan akan langsung update di Discord & web)";
+        editorHeading.textContent = "Edit Soal #" + q.id;
+        document.getElementById("submitBtn").textContent = "Simpan Perubahan Soal #" + q.id;
+
+        categoryInput.value = q.category || "";
+        syncCatChips();
+        questionTypeSelect.value = q.question_type === "tkp" ? "tkp" : "standard";
+
+        document.getElementById("question").value = q.question || "";
+        document.getElementById("questionImageUrl").value = q.question_image_url || "";
+        document.getElementById("option_a").value = q.option_a || "";
+        document.getElementById("option_b").value = q.option_b || "";
+        document.getElementById("option_c").value = q.option_c || "";
+        document.getElementById("option_d").value = q.option_d || "";
+        document.getElementById("option_e").value = q.option_e || "";
+        document.getElementById("explanation").value = q.explanation || "";
+        document.getElementById("explanationImageUrl").value = q.explanation_image_url || "";
+
+        var scoreMap = { A: q.score_a, B: q.score_b, C: q.score_c, D: q.score_d, E: q.score_e };
+        document.querySelectorAll(".score-pick-select").forEach(function (sel) {
+          var l = sel.getAttribute("data-score-opt");
+          var v = Number(scoreMap[l]);
+          sel.value = (v >= 1 && v <= 5) ? String(v) : "1";
+        });
+        setCorrectOption(q.correct_option || "A");
+        syncScoringMode();
+
+        durationKeepOpt.classList.remove("panel-hidden");
+        durationSelect.value = q.closes_at ? "keep" : "";
+        mentionSelect.disabled = true;
+
+        if (q.question_image_url) document.getElementById("questionUrlDisclosure").open = true;
+        if (q.explanation_image_url) document.getElementById("explanationUrlDisclosure").open = true;
+
+        switchMainTab("create");
+        updateLivePreview();
+        window.scrollTo({ top: 0, behavior: "smooth" });
+      }
+
+      document.getElementById("cancelEditBtn").addEventListener("click", function () {
+        exitEditMode(true);
+      });
+
+      // Publish or Update question
       document.getElementById("quizForm").addEventListener("submit", async function (e) {
         e.preventDefault();
         var statusBox = document.getElementById("formStatus");
@@ -1654,13 +2001,17 @@ export function renderAdminPage(): string {
           return;
         }
 
+        var isEditing = editingQuestionId !== null;
         statusBox.className = "status-box";
         statusBox.textContent = "";
         submitBtn.disabled = true;
-        submitBtn.textContent = "Mengirim ke Discord...";
+        submitBtn.textContent = isEditing ? "Menyimpan perubahan..." : "Mengirim ke Discord...";
 
+        var isTkp = questionTypeSelect.value === "tkp";
+        var durVal = durationSelect.value;
         var payload = {
           category: categoryInput.value.trim() || null,
+          question_type: isTkp ? "tkp" : "standard",
           question: document.getElementById("question").value.trim(),
           question_image_url: document.getElementById("questionImageUrl").value.trim() || null,
           option_a: document.getElementById("option_a").value.trim(),
@@ -1669,13 +2020,20 @@ export function renderAdminPage(): string {
           option_d: document.getElementById("option_d").value.trim(),
           option_e: document.getElementById("option_e").value.trim() || null,
           correct_option: hiddenCorrect.value || "A",
+          scores: isTkp ? getTkpScores() : undefined,
           explanation: document.getElementById("explanation").value.trim(),
-          explanation_image_url: document.getElementById("explanationImageUrl").value.trim() || null
+          explanation_image_url: document.getElementById("explanationImageUrl").value.trim() || null,
+          mention: isEditing ? "none" : (mentionSelect.value || "none"),
+          mention_role_id: (!isEditing && mentionSelect.value === "role") ? (mentionRoleIdInput.value.trim() || null) : null
         };
+        if (durVal !== "keep") {
+          payload.duration_hours = durVal ? Number(durVal) : null;
+        }
 
         try {
-          var res = await fetch("/api/questions", {
-            method: "POST",
+          var endpoint = isEditing ? "/api/questions/" + editingQuestionId : "/api/questions";
+          var res = await fetch(endpoint, {
+            method: isEditing ? "PUT" : "POST",
             headers: {
               "Content-Type": "application/json",
               "x-admin-secret": secret
@@ -1685,23 +2043,30 @@ export function renderAdminPage(): string {
           var data = await res.json();
           if (!res.ok) throw new Error(data.error || "Gagal menyimpan soal.");
 
-          var created = data.questions && data.questions[0];
-          statusBox.className = "status-box ok";
-          statusBox.innerHTML = created && created.slug
-            ? 'Soal berhasil diposting ke Discord. <a href="/q/' + created.slug + '" target="_blank" rel="noopener">Lihat halaman pembahasan</a>'
-            : "Soal berhasil diposting ke Discord.";
-
-          ["question", "questionImageUrl", "option_a", "option_b", "option_c", "option_d", "option_e", "explanation", "explanationImageUrl"].forEach(function (id) {
-            document.getElementById(id).value = "";
-          });
-          setCorrectOption("A");
-          updateLivePreview();
+          if (isEditing) {
+            var upd = data.question;
+            statusBox.className = "status-box ok";
+            statusBox.innerHTML = upd && upd.slug
+              ? 'Perubahan Soal #' + upd.id + ' tersimpan & Discord diperbarui. <a href="/q/' + upd.slug + '" target="_blank" rel="noopener">Lihat halaman pembahasan</a>'
+              : "Perubahan soal berhasil disimpan.";
+            exitEditMode(true);
+          } else {
+            var created = data.questions && data.questions[0];
+            statusBox.className = "status-box ok";
+            statusBox.innerHTML = created && created.slug
+              ? 'Soal berhasil diposting ke Discord. <a href="/q/' + created.slug + '" target="_blank" rel="noopener">Lihat halaman pembahasan</a>'
+              : "Soal berhasil diposting ke Discord.";
+            resetEditorFields();
+            updateLivePreview();
+          }
         } catch (err) {
           statusBox.className = "status-box err";
           statusBox.textContent = err instanceof Error ? err.message : String(err);
         } finally {
           submitBtn.disabled = false;
-          submitBtn.textContent = "Simpan & Kirim ke Discord";
+          submitBtn.textContent = editingQuestionId !== null
+            ? "Simpan Perubahan Soal #" + editingQuestionId
+            : "Simpan & Kirim ke Discord";
         }
       });
 
@@ -1788,26 +2153,39 @@ export function renderAdminPage(): string {
           manageState.classList.add("panel-hidden");
           questionsTableWrap.classList.remove("panel-hidden");
           var usersSvg = '<svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>';
+          var editSvg = '<svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>';
           var extSvg = '<svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>';
           var lockSvg = '<svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>';
           var unlockSvg = '<svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/></svg>';
           var trashSvg = '<svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>';
 
+          cachedQuestionsById = {};
           questionsTbody.innerHTML = items.map(function (q) {
+            cachedQuestionsById[String(q.id)] = q;
             var total = q.total_votes || 0;
             var correct = q.correct_votes || 0;
+            var totalPts = q.total_points || 0;
+            var isTkp = q.question_type === "tkp";
             var pct = total > 0 ? Math.round((correct / total) * 100) : 0;
+            var avg = total > 0 ? (Math.round((totalPts / total) * 10) / 10) : 0;
             var excerpt = q.question.length > 90 ? q.question.slice(0, 90) + "..." : q.question;
             var isClosed = q.is_closed === 1;
             var catColor = getCategoryHexColor(q.category);
             var lockLabel = isClosed ? "Buka Kuis Kembali" : "Tutup Kuis";
+            var statsSub = isTkp
+              ? "Rata-rata " + avg + "/5 (Skor 5: " + pct + "%)"
+              : "Benar " + pct + "% (" + correct + "/" + total + ")";
+            var deadlineNote = (!isClosed && q.closes_at)
+              ? '<div class="mono">Tutup: ' + escapeHtml(q.closes_at) + " UTC</div>"
+              : "";
             return "<tr>" +
-              "<td><strong>#" + q.id + "</strong><div style=\\"margin-top:4px;\\">" + escapeHtml(excerpt) + "</div></td>" +
+              "<td><strong>#" + q.id + "</strong>" + (isTkp ? ' <span class="mono">[TKP 1-5]</span>' : "") + "<div style=\\"margin-top:4px;\\">" + escapeHtml(excerpt) + "</div></td>" +
               '<td><span style="display:inline-flex;align-items:center;gap:6px;"><span class="cat-dot" style="background:' + catColor + ';"></span>' + escapeHtml(q.category || "Umum") + "</span></td>" +
-              "<td><strong>" + total + "</strong> peserta<div class=\\"mono\\">Benar " + pct + "% (" + correct + "/" + total + ")</div></td>" +
-              "<td>" + (isClosed ? '<span class="status-text-err">Ditutup</span>' : '<span class="status-text-ok">Terbuka</span>') + "</td>" +
+              "<td><strong>" + total + '</strong> peserta<div class="mono">' + statsSub + "</div></td>" +
+              "<td>" + (isClosed ? '<span class="status-text-err">Ditutup</span>' : '<span class="status-text-ok">Terbuka</span>') + deadlineNote + "</td>" +
               '<td><div class="row-actions">' +
                 '<button class="btn btn-count" type="button" data-action="votes" data-id="' + q.id + '" title="Lihat Peserta (' + total + ')" aria-label="Lihat Peserta (' + total + ')">' + usersSvg + "<span>" + total + "</span></button>" +
+                '<button class="btn btn-icon" type="button" data-action="edit" data-id="' + q.id + '" title="Edit Soal & Pembahasan" aria-label="Edit Soal & Pembahasan">' + editSvg + "</button>" +
                 (q.slug ? '<a class="btn btn-icon" href="/q/' + encodeURIComponent(q.slug) + '" target="_blank" rel="noopener" title="Buka Pembahasan" aria-label="Buka Pembahasan">' + extSvg + "</a>" : "") +
                 '<button class="btn btn-icon" type="button" data-action="toggle-lock" data-id="' + q.id + '" data-closed="' + (isClosed ? "1" : "0") + '" title="' + lockLabel + '" aria-label="' + lockLabel + '">' + (isClosed ? unlockSvg : lockSvg) + "</button>" +
                 '<button class="btn btn-icon btn-danger" type="button" data-action="delete" data-id="' + q.id + '" title="Hapus Soal" aria-label="Hapus Soal">' + trashSvg + "</button>" +
@@ -1862,10 +2240,13 @@ export function renderAdminPage(): string {
           votesTableWrap.classList.remove("panel-hidden");
           votesTbody.innerHTML = votes.map(function (v) {
             var label = v.username ? escapeHtml(v.username) : "Pengguna Discord";
+            var statusHtml = q.question_type === "tkp"
+              ? '<span class="' + (v.points >= 5 ? "status-text-ok" : "") + '">' + (v.points || 0) + '/5 poin</span>'
+              : (v.is_correct === 1 ? '<span class="status-text-ok">Benar (+' + (v.points || 5) + ')</span>' : '<span class="status-text-err">Salah (0)</span>');
             return "<tr>" +
               "<td><div><strong>" + label + '</strong></div><div class="mono">ID: ' + escapeHtml(v.user_id) + "</div></td>" +
               '<td><strong class="mono">' + escapeHtml(v.selected_option) + "</strong></td>" +
-              "<td>" + (v.is_correct === 1 ? '<span class="status-text-ok">Benar</span>' : '<span class="status-text-err">Salah</span>') + "</td>" +
+              "<td>" + statusHtml + "</td>" +
               '<td class="mono">' + escapeHtml(v.created_at) + "</td>" +
             "</tr>";
           }).join("");
@@ -1893,6 +2274,12 @@ export function renderAdminPage(): string {
 
         if (action === "votes") {
           openVotesDrawer(id);
+          return;
+        }
+
+        if (action === "edit") {
+          var qObj = cachedQuestionsById[String(id)];
+          if (qObj) startEditQuestion(qObj);
           return;
         }
 
@@ -1939,6 +2326,120 @@ export function renderAdminPage(): string {
 
       document.getElementById("refreshQuestionsBtn").addEventListener("click", loadQuestions);
       document.getElementById("loadQuestionsCta").addEventListener("click", loadQuestions);
+
+      document.getElementById("resetAllBtn").addEventListener("click", async function () {
+        var secret = getSecret();
+        if (!secret) {
+          showManageState("ADMIN_SECRET belum diisi. Masukkan secret di kanan atas terlebih dahulu.", true);
+          return;
+        }
+        if (!confirm("Hapus SEMUA soal, seluruh pesan soal di Discord, gambar media, dan reset leaderboard ke 0? Tindakan ini tidak bisa dibatalkan.")) {
+          return;
+        }
+        var btn = this;
+        var origHtml = btn.innerHTML;
+        btn.disabled = true;
+        btn.textContent = "Menghapus semua...";
+        try {
+          var res = await fetch("/api/questions", {
+            method: "DELETE",
+            headers: { "x-admin-secret": secret }
+          });
+          var data = await res.json();
+          if (!res.ok) throw new Error(data.error || "Gagal mereset semua soal.");
+          votesDrawer.classList.add("panel-hidden");
+          if (editingQuestionId !== null) exitEditMode(true);
+          await loadQuestions();
+          alert("Berhasil menghapus " + (data.deleted_questions || 0) + " soal dan " + (data.deleted_discord_messages || 0) + " pesan di Discord. Leaderboard sudah direset.");
+        } catch (err) {
+          alert(err instanceof Error ? err.message : String(err));
+        } finally {
+          btn.disabled = false;
+          btn.innerHTML = origHtml;
+        }
+      });
+
+      // Leaderboard & Slash Command Registration
+      var leaderboardState = document.getElementById("leaderboardState");
+      var leaderboardTableWrap = document.getElementById("leaderboardTableWrap");
+      var leaderboardTbody = document.getElementById("leaderboardTbody");
+      var leaderboardPeriod = document.getElementById("leaderboardPeriod");
+
+      function showLeaderboardState(msg, showRetry) {
+        leaderboardTableWrap.classList.add("panel-hidden");
+        leaderboardState.classList.remove("panel-hidden");
+        leaderboardState.innerHTML = "<p>" + escapeHtml(msg) + "</p>" + (showRetry ? '<button id="retryLbBtn" class="btn btn-primary" type="button">Muat Ulang</button>' : "");
+        var retryBtn = document.getElementById("retryLbBtn");
+        if (retryBtn) retryBtn.addEventListener("click", loadLeaderboard);
+      }
+
+      async function loadLeaderboard() {
+        var secret = getSecret();
+        if (!secret) {
+          showLeaderboardState("ADMIN_SECRET belum diisi. Masukkan secret di kanan atas lalu coba lagi.", true);
+          return;
+        }
+        showLeaderboardState("Memuat klasemen leaderboard...", false);
+        try {
+          var period = leaderboardPeriod.value || "semua";
+          var res = await fetch("/api/leaderboard?period=" + encodeURIComponent(period), {
+            headers: { "x-admin-secret": secret }
+          });
+          var data = await res.json();
+          if (!res.ok) throw new Error(data.error || "Gagal memuat leaderboard.");
+          var rows = data.leaderboard || [];
+          if (rows.length === 0) {
+            showLeaderboardState("Belum ada peserta yang menjawab pada periode ini.", false);
+            return;
+          }
+          leaderboardState.classList.add("panel-hidden");
+          leaderboardTableWrap.classList.remove("panel-hidden");
+          leaderboardTbody.innerHTML = rows.map(function (r, idx) {
+            var label = r.username ? escapeHtml(r.username) : "Pengguna Discord";
+            return "<tr>" +
+              "<td><strong>#" + (idx + 1) + "</strong></td>" +
+              "<td><div><strong>" + label + '</strong></div><div class="mono">ID: ' + escapeHtml(r.user_id) + "</div></td>" +
+              "<td><strong>" + (r.total_points || 0) + " poin</strong></td>" +
+              "<td>" + (r.correct_count || 0) + "</td>" +
+              "<td>" + (r.answered_count || 0) + " soal</td>" +
+            "</tr>";
+          }).join("");
+        } catch (err) {
+          showLeaderboardState(err instanceof Error ? err.message : String(err), true);
+        }
+      }
+
+      document.getElementById("refreshLeaderboardBtn").addEventListener("click", loadLeaderboard);
+      document.getElementById("loadLeaderboardCta").addEventListener("click", loadLeaderboard);
+      leaderboardPeriod.addEventListener("change", loadLeaderboard);
+
+      document.getElementById("registerCommandsBtn").addEventListener("click", async function () {
+        var secret = getSecret();
+        var box = document.getElementById("registerCommandsStatus");
+        if (!secret) {
+          box.className = "status-box err";
+          box.textContent = "Isi ADMIN_SECRET terlebih dahulu.";
+          return;
+        }
+        this.disabled = true;
+        box.className = "status-box ok";
+        box.textContent = "Mendaftarkan slash commands ke Discord...";
+        try {
+          var res = await fetch("/api/discord/register-commands", {
+            method: "POST",
+            headers: { "x-admin-secret": secret }
+          });
+          var data = await res.json();
+          if (!res.ok) throw new Error(data.error || "Gagal mendaftarkan commands.");
+          box.className = "status-box ok";
+          box.textContent = "Berhasil! Perintah /leaderboard dan /skor kini aktif di Discord (mungkin butuh beberapa menit untuk sinkron global).";
+        } catch (err) {
+          box.className = "status-box err";
+          box.textContent = err instanceof Error ? err.message : String(err);
+        } finally {
+          this.disabled = false;
+        }
+      });
     });
   </script>
 </body>

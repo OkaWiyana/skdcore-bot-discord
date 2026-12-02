@@ -6,11 +6,18 @@ import {
 } from "discord-interactions";
 import {
   buildEphemeralFeedbackData,
+  buildLeaderboardEmbed,
+  buildMentionPayload,
+  buildPersonalStatsEmbed,
   buildQuestionComponents,
   buildQuestionEmbeds,
+  buildRecapEmbedPayload,
   computeStats,
   discordRequest,
   getAvailableOptions,
+  getOptionScore,
+  parseSqliteUtcToUnix,
+  SLASH_COMMANDS_DEFINITION,
 } from "./discord";
 import { renderAdminPage } from "./templates/admin";
 import {
@@ -18,16 +25,23 @@ import {
   renderNotFoundExplanationPage,
 } from "./templates/explanation";
 import {
+  CategoryStatEntry,
   DiscordInteraction,
   Env,
+  LeaderboardEntry,
+  MentionTarget,
   OptionLetter,
+  OptionScores,
   QuestionInput,
   QuestionRow,
+  QuestionType,
   QuestionWithStats,
   VoteRow,
 } from "./types";
 
 const VALID_OPTIONS: readonly OptionLetter[] = ["A", "B", "C", "D", "E"];
+const VALID_MENTIONS: readonly MentionTarget[] = ["none", "everyone", "here", "role"];
+const VALID_TYPES: readonly QuestionType[] = ["standard", "tkp"];
 const ALLOWED_IMAGE_TYPES = new Set([
   "image/png",
   "image/jpeg",
@@ -35,6 +49,9 @@ const ALLOWED_IMAGE_TYPES = new Set([
   "image/gif",
 ]);
 const MAX_IMAGE_BYTES = 750 * 1024;
+
+const HTML_CSP =
+  "default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://fonts.googleapis.com; font-src 'self' https://cdn.jsdelivr.net https://fonts.gstatic.com; img-src 'self' https: http: data: blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self';";
 
 function getDb(env: Env): D1Database {
   const db = env.quiz_db ?? env.DB;
@@ -46,13 +63,18 @@ function getDb(env: Env): D1Database {
   return db;
 }
 
-const HTML_CSP =
-  "default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://fonts.googleapis.com; font-src 'self' https://cdn.jsdelivr.net https://fonts.gstatic.com; img-src 'self' https: http: data: blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self';";
-
 function generateRandomSlug(byteLength = 10): string {
   const bytes = new Uint8Array(byteLength);
   crypto.getRandomValues(bytes);
   return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function computeClosesAt(hours: number | null | undefined): string | null {
+  if (!hours || hours <= 0) return null;
+  return new Date(Date.now() + hours * 3600_000)
+    .toISOString()
+    .slice(0, 19)
+    .replace("T", " ");
 }
 
 function jsonResponse(data: unknown, status = 200): Response {
@@ -130,7 +152,29 @@ function sanitizeImageUrl(raw: unknown, fieldName: string): string | null {
   );
 }
 
-function validateQuestionInput(raw: unknown, index: number): QuestionInput {
+interface NormalizedQuestionPayload {
+  category: string | null;
+  question_type: QuestionType;
+  question: string;
+  question_image_url: string | null;
+  option_a: string;
+  option_b: string;
+  option_c: string;
+  option_d: string;
+  option_e: string | null;
+  scores: OptionScores;
+  correct_option: OptionLetter;
+  explanation: string;
+  explanation_image_url: string | null;
+  duration_hours?: number | null;
+  mention: MentionTarget;
+  mention_role_id: string | null;
+}
+
+function validateQuestionInput(
+  raw: unknown,
+  index: number
+): NormalizedQuestionPayload {
   if (!raw || typeof raw !== "object") {
     throw new Error(`Item #${index + 1}: format soal harus berupa object JSON.`);
   }
@@ -154,22 +198,88 @@ function validateQuestionInput(raw: unknown, index: number): QuestionInput {
     return trimmed.length > 0 ? trimmed : null;
   };
 
-  const correctRaw = reqStr("correct_option").toUpperCase() as OptionLetter;
-  if (!VALID_OPTIONS.includes(correctRaw)) {
-    throw new Error(
-      `Item #${index + 1}: "correct_option" harus salah satu dari A, B, C, D, atau E.`
-    );
+  const qTypeRaw = (optStr("question_type")?.toLowerCase() ?? "standard") as QuestionType;
+  if (!VALID_TYPES.includes(qTypeRaw)) {
+    throw new Error(`Item #${index + 1}: "question_type" harus standard atau tkp.`);
   }
 
   const optionE = optStr("option_e");
-  if (correctRaw === "E" && !optionE) {
+  let scores: OptionScores = { A: 0, B: 0, C: 0, D: 0, E: 0 };
+  let correctOption: OptionLetter = "A";
+
+  if (qTypeRaw === "tkp") {
+    const rawScores = (obj.scores && typeof obj.scores === "object"
+      ? obj.scores
+      : {}) as Record<string, unknown>;
+
+    const readScore = (letter: OptionLetter, flatKey: string): number => {
+      const val = rawScores[letter] ?? obj[flatKey];
+      const num = Number(val);
+      if (!Number.isInteger(num) || num < 1 || num > 5) {
+        throw new Error(
+          `Item #${index + 1}: skor TKP opsi ${letter} harus bilangan bulat 1 sampai 5.`
+        );
+      }
+      return num;
+    };
+
+    scores.A = readScore("A", "score_a");
+    scores.B = readScore("B", "score_b");
+    scores.C = readScore("C", "score_c");
+    scores.D = readScore("D", "score_d");
+    scores.E = optionE ? readScore("E", "score_e") : 0;
+
+    let bestLetter: OptionLetter = "A";
+    let bestScore = scores.A;
+    for (const l of VALID_OPTIONS) {
+      if (l === "E" && !optionE) continue;
+      if (scores[l] > bestScore) {
+        bestScore = scores[l];
+        bestLetter = l;
+      }
+    }
+    correctOption = bestLetter;
+  } else {
+    const correctRaw = reqStr("correct_option").toUpperCase() as OptionLetter;
+    if (!VALID_OPTIONS.includes(correctRaw)) {
+      throw new Error(
+        `Item #${index + 1}: "correct_option" harus salah satu dari A, B, C, D, atau E.`
+      );
+    }
+    if (correctRaw === "E" && !optionE) {
+      throw new Error(
+        `Item #${index + 1}: "correct_option" adalah E, tetapi "option_e" kosong.`
+      );
+    }
+    correctOption = correctRaw;
+    scores[correctOption] = 5;
+  }
+
+  const mentionRaw = optStr("mention")?.toLowerCase() ?? "none";
+  if (!VALID_MENTIONS.includes(mentionRaw as MentionTarget)) {
     throw new Error(
-      `Item #${index + 1}: "correct_option" adalah E, tetapi "option_e" kosong.`
+      `Item #${index + 1}: "mention" harus salah satu dari none, everyone, here, atau role.`
     );
+  }
+
+  let durationHours: number | null | undefined = undefined;
+  if (obj.duration_hours !== undefined) {
+    if (obj.duration_hours === null || obj.duration_hours === "") {
+      durationHours = null;
+    } else {
+      const parsedHours = Number(obj.duration_hours);
+      if (!Number.isFinite(parsedHours) || parsedHours <= 0 || parsedHours > 720) {
+        throw new Error(
+          `Item #${index + 1}: "duration_hours" harus antara 1 sampai 720 jam.`
+        );
+      }
+      durationHours = parsedHours;
+    }
   }
 
   return {
     category: optStr("category"),
+    question_type: qTypeRaw,
     question: reqStr("question"),
     question_image_url: sanitizeImageUrl(
       obj.question_image_url,
@@ -180,12 +290,16 @@ function validateQuestionInput(raw: unknown, index: number): QuestionInput {
     option_c: reqStr("option_c"),
     option_d: reqStr("option_d"),
     option_e: optionE,
-    correct_option: correctRaw,
+    scores,
+    correct_option: correctOption,
     explanation: reqStr("explanation"),
     explanation_image_url: sanitizeImageUrl(
       obj.explanation_image_url,
       "explanation_image_url"
     ),
+    duration_hours: durationHours,
+    mention: mentionRaw as MentionTarget,
+    mention_role_id: optStr("mention_role_id"),
   };
 }
 
@@ -194,14 +308,43 @@ async function fetchQuestionStats(db: D1Database, questionId: number) {
     .prepare(
       `SELECT
         COUNT(*) AS total,
-        COALESCE(SUM(CASE WHEN is_correct = 1 THEN 1 ELSE 0 END), 0) AS correct_count
+        COALESCE(SUM(CASE WHEN is_correct = 1 THEN 1 ELSE 0 END), 0) AS correct_count,
+        COALESCE(SUM(points), 0) AS total_points
        FROM votes
        WHERE question_id = ?`
     )
     .bind(questionId)
-    .first<{ total: number; correct_count: number | null }>();
+    .first<{
+      total: number;
+      correct_count: number | null;
+      total_points: number | null;
+    }>();
 
-  return computeStats(row?.total ?? 0, row?.correct_count ?? 0);
+  return computeStats(
+    row?.total ?? 0,
+    row?.correct_count ?? 0,
+    row?.total_points ?? 0
+  );
+}
+
+async function fetchVoteDistribution(
+  db: D1Database,
+  questionId: number
+): Promise<Record<OptionLetter, number>> {
+  const res = await db
+    .prepare(
+      "SELECT selected_option, COUNT(*) AS cnt FROM votes WHERE question_id = ? GROUP BY selected_option"
+    )
+    .bind(questionId)
+    .all<{ selected_option: OptionLetter; cnt: number }>();
+
+  const counts: Record<OptionLetter, number> = { A: 0, B: 0, C: 0, D: 0, E: 0 };
+  for (const row of res.results) {
+    if (row.selected_option in counts) {
+      counts[row.selected_option] = row.cnt;
+    }
+  }
+  return counts;
 }
 
 async function syncDiscordMessage(
@@ -231,34 +374,101 @@ async function syncDiscordMessage(
   }
 }
 
+async function closeAndRecapQuestion(
+  env: Env,
+  questionId: number,
+  fallbackOrigin?: string
+): Promise<void> {
+  const db = getDb(env);
+  const closed = await db
+    .prepare(
+      "UPDATE questions SET is_closed = 1 WHERE id = ? AND is_closed = 0 RETURNING *"
+    )
+    .bind(questionId)
+    .first<QuestionRow>();
+
+  if (!closed) return;
+
+  const origin =
+    closed.public_origin || fallbackOrigin || env.PUBLIC_URL || "https://discord.com";
+
+  await syncDiscordMessage(env, closed, origin);
+
+  const targetChannel = closed.channel_id || env.DISCORD_CHANNEL_ID;
+  if (!targetChannel) return;
+
+  const [stats, counts] = await Promise.all([
+    fetchQuestionStats(db, closed.id),
+    fetchVoteDistribution(db, closed.id),
+  ]);
+
+  const recapPayload = buildRecapEmbedPayload({
+    question: closed,
+    stats,
+    counts,
+    origin,
+  });
+
+  const recapRes = await discordRequest(
+    `/channels/${targetChannel}/messages`,
+    "POST",
+    env.DISCORD_BOT_TOKEN,
+    recapPayload
+  );
+
+  if (!recapRes.ok) {
+    const errBody = await recapRes.text();
+    console.error(
+      `Failed to send recap for question #${closed.id}: ${recapRes.status} ${errBody}`
+    );
+  }
+}
+
 async function createAndPublishQuestion(
-  input: QuestionInput,
+  input: NormalizedQuestionPayload,
   env: Env,
   origin: string
 ): Promise<{ id: number; slug: string; channel_id: string; message_id: string }> {
+  const mentionData = buildMentionPayload(
+    input.mention,
+    input.mention_role_id ?? env.DISCORD_PING_ROLE_ID
+  );
   const db = getDb(env);
   const slug = generateRandomSlug();
+  const closesAt = computeClosesAt(input.duration_hours);
+
   const insertResult = await db
     .prepare(
       `INSERT INTO questions (
-        slug, category, question, question_image_url, option_a, option_b, option_c, option_d, option_e,
-        correct_option, explanation, explanation_image_url
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        slug, category, question_type, question, question_image_url,
+        option_a, option_b, option_c, option_d, option_e,
+        score_a, score_b, score_c, score_d, score_e,
+        correct_option, explanation, explanation_image_url,
+        closes_at, public_origin
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       RETURNING *`
     )
     .bind(
       slug,
-      input.category ?? null,
+      input.category,
+      input.question_type,
       input.question,
-      input.question_image_url ?? null,
+      input.question_image_url,
       input.option_a,
       input.option_b,
       input.option_c,
       input.option_d,
-      input.option_e ?? null,
+      input.option_e,
+      input.scores.A,
+      input.scores.B,
+      input.scores.C,
+      input.scores.D,
+      input.scores.E,
       input.correct_option,
       input.explanation,
-      input.explanation_image_url ?? null
+      input.explanation_image_url,
+      closesAt,
+      origin
     )
     .first<QuestionRow>();
 
@@ -266,8 +476,9 @@ async function createAndPublishQuestion(
     throw new Error("Gagal menyimpan soal ke database D1.");
   }
 
-  const initialStats = computeStats(0, 0);
+  const initialStats = computeStats(0, 0, 0);
   const payload = {
+    ...mentionData,
     embeds: buildQuestionEmbeds(insertResult, initialStats, origin),
     components: buildQuestionComponents(insertResult),
   };
@@ -341,7 +552,7 @@ async function handleUploadQuestions(
     return jsonResponse({ error: "Daftar soal kosong." }, 400);
   }
 
-  let validated: QuestionInput[];
+  let validated: NormalizedQuestionPayload[];
   try {
     validated = rawItems.map((item, idx) => validateQuestionInput(item, idx));
   } catch (err) {
@@ -378,6 +589,116 @@ async function handleUploadQuestions(
     count: created.length,
     questions: created,
   });
+}
+
+async function handleUpdateQuestion(
+  request: Request,
+  env: Env,
+  questionId: number,
+  origin: string
+): Promise<Response> {
+  if (!(await isAuthorizedAdmin(request, env))) {
+    return jsonResponse({ error: "Unauthorized: ADMIN_SECRET tidak valid." }, 401);
+  }
+
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return jsonResponse({ error: "Body harus berupa JSON yang valid." }, 400);
+  }
+
+  let parsed: NormalizedQuestionPayload;
+  try {
+    parsed = validateQuestionInput(body, 0);
+  } catch (err) {
+    return jsonResponse(
+      { error: err instanceof Error ? err.message : "Validasi soal gagal." },
+      400
+    );
+  }
+
+  const db = getDb(env);
+  const existing = await db
+    .prepare("SELECT * FROM questions WHERE id = ?")
+    .bind(questionId)
+    .first<QuestionRow>();
+
+  if (!existing) {
+    return jsonResponse({ error: "Soal tidak ditemukan." }, 404);
+  }
+
+  const nextClosesAt =
+    parsed.duration_hours === undefined
+      ? existing.closes_at
+      : computeClosesAt(parsed.duration_hours);
+
+  const updated = await db
+    .prepare(
+      `UPDATE questions SET
+        category = ?, question_type = ?, question = ?, question_image_url = ?,
+        option_a = ?, option_b = ?, option_c = ?, option_d = ?, option_e = ?,
+        score_a = ?, score_b = ?, score_c = ?, score_d = ?, score_e = ?,
+        correct_option = ?, explanation = ?, explanation_image_url = ?,
+        closes_at = ?, public_origin = COALESCE(public_origin, ?)
+       WHERE id = ?
+       RETURNING *`
+    )
+    .bind(
+      parsed.category,
+      parsed.question_type,
+      parsed.question,
+      parsed.question_image_url,
+      parsed.option_a,
+      parsed.option_b,
+      parsed.option_c,
+      parsed.option_d,
+      parsed.option_e,
+      parsed.scores.A,
+      parsed.scores.B,
+      parsed.scores.C,
+      parsed.scores.D,
+      parsed.scores.E,
+      parsed.correct_option,
+      parsed.explanation,
+      parsed.explanation_image_url,
+      nextClosesAt,
+      origin,
+      questionId
+    )
+    .first<QuestionRow>();
+
+  if (!updated) {
+    return jsonResponse({ error: "Gagal memperbarui soal." }, 500);
+  }
+
+  // Re-score existing votes if answer key, question type, or TKP weights were edited
+  const existingVotes = await db
+    .prepare("SELECT id, selected_option FROM votes WHERE question_id = ?")
+    .bind(questionId)
+    .all<{ id: number; selected_option: OptionLetter }>();
+
+  if (existingVotes.results.length > 0) {
+    const stmts = existingVotes.results.map((v) => {
+      const pts = getOptionScore(updated, v.selected_option);
+      const ok =
+        updated.question_type === "tkp"
+          ? pts === 5
+            ? 1
+            : 0
+          : v.selected_option === updated.correct_option
+          ? 1
+          : 0;
+      return db
+        .prepare("UPDATE votes SET is_correct = ?, points = ? WHERE id = ?")
+        .bind(ok, pts, v.id);
+    });
+    await db.batch(stmts);
+  }
+
+  await syncDiscordMessage(env, updated, origin);
+
+  return jsonResponse({ ok: true, question: updated });
 }
 
 async function handleUploadMedia(request: Request, env: Env): Promise<Response> {
@@ -462,7 +783,8 @@ async function handleListQuestions(request: Request, env: Env): Promise<Response
       `SELECT
         q.*,
         COUNT(v.id) AS total_votes,
-        COALESCE(SUM(CASE WHEN v.is_correct = 1 THEN 1 ELSE 0 END), 0) AS correct_votes
+        COALESCE(SUM(CASE WHEN v.is_correct = 1 THEN 1 ELSE 0 END), 0) AS correct_votes,
+        COALESCE(SUM(v.points), 0) AS total_points
        FROM questions q
        LEFT JOIN votes v ON v.question_id = q.id
        GROUP BY q.id
@@ -494,7 +816,7 @@ async function handleListVotes(
 
   const votes = await db
     .prepare(
-      "SELECT id, question_id, user_id, username, selected_option, is_correct, created_at FROM votes WHERE question_id = ? ORDER BY id DESC"
+      "SELECT id, question_id, user_id, username, selected_option, is_correct, points, created_at FROM votes WHERE question_id = ? ORDER BY id DESC"
     )
     .bind(questionId)
     .all<VoteRow>();
@@ -565,6 +887,177 @@ async function handleDeleteQuestion(
   return jsonResponse({ ok: true });
 }
 
+async function handleResetAllQuestions(
+  request: Request,
+  env: Env
+): Promise<Response> {
+  if (!(await isAuthorizedAdmin(request, env))) {
+    return jsonResponse({ error: "Unauthorized: ADMIN_SECRET tidak valid." }, 401);
+  }
+
+  const db = getDb(env);
+  const all = await db
+    .prepare("SELECT id, channel_id, message_id FROM questions")
+    .all<Pick<QuestionRow, "id" | "channel_id" | "message_id">>();
+
+  let deletedDiscordMessages = 0;
+  for (const row of all.results) {
+    if (!row.channel_id || !row.message_id) continue;
+    const res = await discordRequest(
+      `/channels/${row.channel_id}/messages/${row.message_id}`,
+      "DELETE",
+      env.DISCORD_BOT_TOKEN
+    ).catch(() => null);
+    if (res && (res.ok || res.status === 404)) {
+      deletedDiscordMessages++;
+    }
+  }
+
+  await db.batch([
+    db.prepare("DELETE FROM votes"),
+    db.prepare("DELETE FROM questions"),
+    db.prepare("DELETE FROM media"),
+    db.prepare("DELETE FROM sqlite_sequence WHERE name IN ('questions', 'votes')"),
+  ]);
+
+  return jsonResponse({
+    ok: true,
+    deleted_questions: all.results.length,
+    deleted_discord_messages: deletedDiscordMessages,
+  });
+}
+
+async function fetchLeaderboard(
+  db: D1Database,
+  period: "semua" | "bulan" | "minggu"
+): Promise<LeaderboardEntry[]> {
+  const whereClause =
+    period === "minggu"
+      ? "WHERE v.created_at >= datetime('now', '-7 days')"
+      : period === "bulan"
+      ? "WHERE v.created_at >= datetime('now', '-30 days')"
+      : "";
+
+  const res = await db
+    .prepare(
+      `SELECT
+        v.user_id AS user_id,
+        MAX(v.username) AS username,
+        COALESCE(SUM(v.points), 0) AS total_points,
+        COALESCE(SUM(v.is_correct), 0) AS correct_count,
+        COUNT(*) AS answered_count
+       FROM votes v
+       ${whereClause}
+       GROUP BY v.user_id
+       ORDER BY total_points DESC, correct_count DESC, answered_count ASC
+       LIMIT 10`
+    )
+    .all<LeaderboardEntry>();
+
+  return res.results;
+}
+
+async function fetchPersonalStats(db: D1Database, userId: string) {
+  const summaryRow = await db
+    .prepare(
+      `SELECT
+        COALESCE(SUM(points), 0) AS total_points,
+        COALESCE(SUM(is_correct), 0) AS correct_count,
+        COUNT(*) AS answered_count
+       FROM votes
+       WHERE user_id = ?`
+    )
+    .bind(userId)
+    .first<{
+      total_points: number | null;
+      correct_count: number | null;
+      answered_count: number | null;
+    }>();
+
+  const catRes = await db
+    .prepare(
+      `SELECT
+        COALESCE(NULLIF(TRIM(q.category), ''), 'Umum') AS category,
+        COUNT(*) AS answered_count,
+        COALESCE(SUM(v.is_correct), 0) AS correct_count,
+        COALESCE(SUM(v.points), 0) AS total_points
+       FROM votes v
+       JOIN questions q ON q.id = v.question_id
+       WHERE v.user_id = ?
+       GROUP BY COALESCE(NULLIF(TRIM(q.category), ''), 'Umum')
+       ORDER BY total_points DESC`
+    )
+    .bind(userId)
+    .all<CategoryStatEntry>();
+
+  return {
+    summary: {
+      total_points: summaryRow?.total_points ?? 0,
+      correct_count: summaryRow?.correct_count ?? 0,
+      answered_count: summaryRow?.answered_count ?? 0,
+    },
+    byCategory: catRes.results,
+  };
+}
+
+async function handleGetLeaderboard(request: Request, env: Env): Promise<Response> {
+  if (!(await isAuthorizedAdmin(request, env))) {
+    return jsonResponse({ error: "Unauthorized: ADMIN_SECRET tidak valid." }, 401);
+  }
+  const url = new URL(request.url);
+  const rawPeriod = url.searchParams.get("period") ?? "semua";
+  const period =
+    rawPeriod === "minggu" || rawPeriod === "bulan" ? rawPeriod : "semua";
+  const db = getDb(env);
+  const entries = await fetchLeaderboard(db, period);
+  return jsonResponse({ ok: true, period, leaderboard: entries });
+}
+
+async function handleRegisterSlashCommands(
+  request: Request,
+  env: Env
+): Promise<Response> {
+  if (!(await isAuthorizedAdmin(request, env))) {
+    return jsonResponse({ error: "Unauthorized: ADMIN_SECRET tidak valid." }, 401);
+  }
+
+  let appId = env.DISCORD_APPLICATION_ID?.trim();
+  if (!appId) {
+    const appRes = await discordRequest(
+      "/oauth2/applications/@me",
+      "GET",
+      env.DISCORD_BOT_TOKEN
+    );
+    if (!appRes.ok) {
+      const txt = await appRes.text();
+      return jsonResponse(
+        { error: `Gagal mengambil Application ID Discord: ${txt}` },
+        502
+      );
+    }
+    const appJson = (await appRes.json()) as { id: string };
+    appId = appJson.id;
+  }
+
+  const regRes = await discordRequest(
+    `/applications/${appId}/commands`,
+    "PUT",
+    env.DISCORD_BOT_TOKEN,
+    SLASH_COMMANDS_DEFINITION
+  );
+
+  if (!regRes.ok) {
+    const txt = await regRes.text();
+    return jsonResponse(
+      { error: `Gagal mendaftarkan slash commands: ${txt}` },
+      502
+    );
+  }
+
+  const commands = await regRes.json();
+  return jsonResponse({ ok: true, application_id: appId, commands });
+}
+
 async function handleExplanationPage(
   slug: string,
   env: Env,
@@ -613,6 +1106,79 @@ async function handleInteractions(
     return jsonResponse({ type: InteractionResponseType.PONG });
   }
 
+  try {
+    return await processVerifiedInteraction(interaction, env, ctx, origin);
+  } catch (err) {
+    console.error("Interaction error:", err);
+    return jsonResponse({
+      type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
+      data: {
+        content:
+          "Terjadi gangguan sementara saat memproses interaksi. Silakan coba lagi.",
+        flags: InteractionResponseFlags.EPHEMERAL,
+      },
+    });
+  }
+}
+
+async function processVerifiedInteraction(
+  interaction: DiscordInteraction,
+  env: Env,
+  ctx: ExecutionContext,
+  origin: string
+): Promise<Response> {
+  const actor = interaction.member?.user ?? interaction.user;
+  const userId = actor?.id;
+  const username =
+    interaction.member?.nick ??
+    actor?.global_name ??
+    actor?.username ??
+    null;
+
+  // Handle Slash Commands: /leaderboard and /skor
+  if (interaction.type === InteractionType.APPLICATION_COMMAND) {
+    const cmdName = interaction.data?.name;
+    const db = getDb(env);
+
+    if (cmdName === "leaderboard") {
+      const optPeriod = interaction.data?.options?.find(
+        (o) => o.name === "periode"
+      )?.value;
+      const period =
+        optPeriod === "minggu" || optPeriod === "bulan" ? optPeriod : "semua";
+      const entries = await fetchLeaderboard(db, period);
+      return jsonResponse({
+        type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
+        data: buildLeaderboardEmbed(entries, period),
+      });
+    }
+
+    if (cmdName === "skor") {
+      if (!userId) {
+        return jsonResponse({
+          type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
+          data: {
+            content: "Gagal mengidentifikasi pengguna Discord.",
+            flags: InteractionResponseFlags.EPHEMERAL,
+          },
+        });
+      }
+      const stats = await fetchPersonalStats(db, userId);
+      return jsonResponse({
+        type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
+        data: buildPersonalStatsEmbed(userId, stats.summary, stats.byCategory),
+      });
+    }
+
+    return jsonResponse({
+      type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
+      data: {
+        content: "Perintah tidak dikenali.",
+        flags: InteractionResponseFlags.EPHEMERAL,
+      },
+    });
+  }
+
   if (interaction.type !== InteractionType.MESSAGE_COMPONENT) {
     return jsonResponse({
       type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
@@ -637,13 +1203,6 @@ async function handleInteractions(
 
   const questionId = Number(match[1]);
   const selectedOption = match[2] as OptionLetter;
-  const actor = interaction.member?.user ?? interaction.user;
-  const userId = actor?.id;
-  const username =
-    interaction.member?.nick ??
-    actor?.global_name ??
-    actor?.username ??
-    null;
 
   if (!userId) {
     return jsonResponse({
@@ -656,12 +1215,27 @@ async function handleInteractions(
   }
 
   const db = getDb(env);
-  const question = await db
-    .prepare("SELECT * FROM questions WHERE id = ?")
-    .bind(questionId)
-    .first<QuestionRow>();
+  const joined = await db
+    .prepare(
+      `SELECT
+        q.*,
+        v.selected_option AS prev_selected_option,
+        v.is_correct AS prev_is_correct,
+        v.points AS prev_points
+       FROM questions q
+       LEFT JOIN votes v ON v.question_id = q.id AND v.user_id = ?
+       WHERE q.id = ?`
+    )
+    .bind(userId, questionId)
+    .first<
+      QuestionRow & {
+        prev_selected_option: OptionLetter | null;
+        prev_is_correct: number | null;
+        prev_points: number | null;
+      }
+    >();
 
-  if (!question) {
+  if (!joined) {
     return jsonResponse({
       type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
       data: {
@@ -670,6 +1244,8 @@ async function handleInteractions(
       },
     });
   }
+
+  const question: QuestionRow = joined;
 
   const validOption = getAvailableOptions(question).some(
     (opt) => opt.letter === selectedOption
@@ -684,27 +1260,28 @@ async function handleInteractions(
     });
   }
 
-  const existingVote = await db
-    .prepare(
-      "SELECT selected_option, is_correct FROM votes WHERE question_id = ? AND user_id = ?"
-    )
-    .bind(questionId, userId)
-    .first<Pick<VoteRow, "selected_option" | "is_correct">>();
-
-  if (existingVote) {
+  if (joined.prev_selected_option !== null) {
     return jsonResponse({
       type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
       data: buildEphemeralFeedbackData({
         question,
         origin,
         mode: "locked",
-        previousOption: existingVote.selected_option,
-        previousIsCorrect: existingVote.is_correct === 1,
+        previousOption: joined.prev_selected_option,
+        previousIsCorrect: joined.prev_is_correct === 1,
+        previousPoints: joined.prev_points ?? 0,
       }),
     });
   }
 
-  if (question.is_closed === 1) {
+  const closeUnix = parseSqliteUtcToUnix(question.closes_at);
+  const isExpired =
+    closeUnix !== null && Math.floor(Date.now() / 1000) >= closeUnix;
+
+  if (question.is_closed === 1 || isExpired) {
+    if (question.is_closed === 0 && isExpired) {
+      ctx.waitUntil(closeAndRecapQuestion(env, question.id, origin));
+    }
     return jsonResponse({
       type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
       data: buildEphemeralFeedbackData({
@@ -715,24 +1292,32 @@ async function handleInteractions(
     });
   }
 
-  const isCorrect = selectedOption === question.correct_option ? 1 : 0;
+  const awardedPoints = getOptionScore(question, selectedOption);
+  const isCorrect =
+    question.question_type === "tkp"
+      ? awardedPoints === 5
+        ? 1
+        : 0
+      : selectedOption === question.correct_option
+      ? 1
+      : 0;
 
   try {
     await db
       .prepare(
-        "INSERT INTO votes (question_id, user_id, username, selected_option, is_correct) VALUES (?, ?, ?, ?, ?)"
+        "INSERT INTO votes (question_id, user_id, username, selected_option, is_correct, points) VALUES (?, ?, ?, ?, ?, ?)"
       )
-      .bind(questionId, userId, username, selectedOption, isCorrect)
+      .bind(questionId, userId, username, selectedOption, isCorrect, awardedPoints)
       .run();
   } catch (err) {
     const msg = err instanceof Error ? err.message : "";
     if (msg.includes("UNIQUE")) {
       const raceVote = await db
         .prepare(
-          "SELECT selected_option, is_correct FROM votes WHERE question_id = ? AND user_id = ?"
+          "SELECT selected_option, is_correct, points FROM votes WHERE question_id = ? AND user_id = ?"
         )
         .bind(questionId, userId)
-        .first<Pick<VoteRow, "selected_option" | "is_correct">>();
+        .first<Pick<VoteRow, "selected_option" | "is_correct" | "points">>();
 
       if (raceVote) {
         return jsonResponse({
@@ -743,6 +1328,7 @@ async function handleInteractions(
             mode: "locked",
             previousOption: raceVote.selected_option,
             previousIsCorrect: raceVote.is_correct === 1,
+            previousPoints: raceVote.points,
           }),
         });
       }
@@ -766,13 +1352,21 @@ async function handleInteractions(
     ctx.waitUntil(syncDiscordMessage(env, questionForSync, origin));
   }
 
+  const feedbackMode =
+    question.question_type === "tkp"
+      ? "tkp_scored"
+      : isCorrect === 1
+      ? "correct"
+      : "wrong";
+
   return jsonResponse({
     type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
     data: buildEphemeralFeedbackData({
       question,
       origin,
-      mode: isCorrect === 1 ? "correct" : "wrong",
+      mode: feedbackMode,
       selectedOption,
+      awardedPoints,
     }),
   });
 }
@@ -787,7 +1381,7 @@ export default {
     const { pathname, origin } = url;
 
     if (request.method === "GET" && pathname === "/") {
-      return jsonResponse({ ok: true, service: "discord-quiz-bot", version: 2 });
+      return jsonResponse({ ok: true, service: "discord-quiz-bot", version: 4 });
     }
 
     if (request.method === "GET" && pathname === "/admin") {
@@ -808,8 +1402,23 @@ export default {
       return handleUploadMedia(request, env);
     }
 
+    if (request.method === "GET" && pathname === "/api/leaderboard") {
+      return handleGetLeaderboard(request, env);
+    }
+
+    if (
+      request.method === "POST" &&
+      pathname === "/api/discord/register-commands"
+    ) {
+      return handleRegisterSlashCommands(request, env);
+    }
+
     if (request.method === "GET" && pathname === "/api/questions") {
       return handleListQuestions(request, env);
+    }
+
+    if (request.method === "DELETE" && pathname === "/api/questions") {
+      return handleResetAllQuestions(request, env);
     }
 
     if (
@@ -817,6 +1426,11 @@ export default {
       (pathname === "/api/questions" || pathname === "/admin")
     ) {
       return handleUploadQuestions(request, env, origin);
+    }
+
+    const updateMatch = /^\/api\/questions\/(\d+)$/.exec(pathname);
+    if (request.method === "PUT" && updateMatch) {
+      return handleUpdateQuestion(request, env, Number(updateMatch[1]), origin);
     }
 
     const votesMatch = /^\/api\/questions\/(\d+)\/votes$/.exec(pathname);
@@ -839,5 +1453,26 @@ export default {
     }
 
     return new Response("Not Found", { status: 404 });
+  },
+
+  async scheduled(
+    _event: ScheduledEvent,
+    env: Env,
+    _ctx: ExecutionContext
+  ): Promise<void> {
+    const db = getDb(env);
+    const expired = await db
+      .prepare(
+        `SELECT id FROM questions
+         WHERE is_closed = 0
+           AND closes_at IS NOT NULL
+           AND closes_at <= datetime('now')
+         LIMIT 20`
+      )
+      .all<{ id: number }>();
+
+    for (const row of expired.results) {
+      await closeAndRecapQuestion(env, row.id);
+    }
   },
 };
