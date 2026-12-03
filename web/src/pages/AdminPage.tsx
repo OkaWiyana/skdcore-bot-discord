@@ -35,6 +35,7 @@ import {
 } from "lucide-react";
 import { DiscordPreview } from "@/components/DiscordPreview";
 import { DropzoneField } from "@/components/DropzoneField";
+import { FormattingToolbar } from "@/components/FormattingToolbar";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -94,27 +95,6 @@ import {
 const SECRET_STORAGE_KEY = "quiz_admin_secret";
 
 const CATEGORY_PRESETS = ["TIU", "TWK", "TKP", "Umum"] as const;
-
-const SYMBOL_SHELF = [
-  "×",
-  "÷",
-  "±",
-  "≤",
-  "≥",
-  "≠",
-  "≈",
-  "π",
-  "√",
-  "∞",
-  "%",
-  "°",
-  "Δ",
-  "∑",
-  "∈",
-  "∪",
-  "∩",
-  "→",
-];
 
 interface AdminPageProps {
   isDark: boolean;
@@ -181,11 +161,7 @@ export function AdminPage({ isDark, onToggleTheme }: AdminPageProps) {
   const [editingId, setEditingId] = useState<number | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
-  // Active editor tracking for sticky math toolbar
-  const [activeField, setActiveField] = useState<"question" | "explanation">(
-    "explanation",
-  );
-  const [showSymbols, setShowSymbols] = useState(false);
+  // Textarea refs for docked formatting toolbars
   const questionRef = useRef<HTMLTextAreaElement>(null);
   const explanationRef = useRef<HTMLTextAreaElement>(null);
 
@@ -366,8 +342,12 @@ export function AdminPage({ isDark, onToggleTheme }: AdminPageProps) {
     }
   }
 
-  function insertSnippet(before: string, after = "", placeholder = "") {
-    const targetKey = activeField;
+  function insertSnippet(
+    targetKey: "question" | "explanation",
+    before: string,
+    after = "",
+    placeholder = "",
+  ) {
     const textarea =
       targetKey === "question" ? questionRef.current : explanationRef.current;
     const currentValue = form[targetKey];
@@ -1356,142 +1336,16 @@ export function AdminPage({ isDark, onToggleTheme }: AdminPageProps) {
                   </CardContent>
                 </Card>
 
-                {/* Sticky Math & Formatting Toolbar */}
                 <Card>
                   <CardHeader className="pb-2">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <CardTitle>Konten Soal & Pembahasan</CardTitle>
-                        <CardDescription>
-                          Klik tombol format di bawah untuk menyisipkan ke{" "}
-                          <strong className="text-foreground">
-                            {activeField === "question"
-                              ? "Teks Soal"
-                              : "Pembahasan"}
-                          </strong>
-                          .
-                        </CardDescription>
-                      </div>
-                      <Badge
-                        variant="outline"
-                        className="font-mono text-[11px]"
-                      >
-                        Target:{" "}
-                        {activeField === "question"
-                          ? "Pertanyaan"
-                          : "Pembahasan"}
-                      </Badge>
-                    </div>
+                    <CardTitle>Konten Soal & Pembahasan</CardTitle>
+                    <CardDescription>
+                      Toolbar rumus & format tersedia langsung di atas kolom
+                      Pertanyaan maupun Pembahasan.
+                    </CardDescription>
                   </CardHeader>
 
                   <CardContent className="space-y-5">
-                    <div className="rounded-xl border border-border bg-muted/35 p-2.5 space-y-2">
-                      <div className="flex flex-wrap gap-1.5">
-                        {[
-                          {
-                            label: "B",
-                            title: "Tebal",
-                            action: () => insertSnippet("**", "**", "teks"),
-                          },
-                          {
-                            label: "I",
-                            title: "Miring",
-                            action: () => insertSnippet("*", "*", "teks"),
-                          },
-                          {
-                            label: "U",
-                            title: "Garis bawah",
-                            action: () => insertSnippet("<u>", "</u>", "teks"),
-                          },
-                          {
-                            label: "Pecahan",
-                            title: "Pecahan KaTeX",
-                            action: () =>
-                              insertSnippet("$\\frac{", "}{b}$", "a"),
-                          },
-                          {
-                            label: "Pangkat",
-                            title: "Pangkat",
-                            action: () => insertSnippet("^2", "", ""),
-                          },
-                          {
-                            label: "Akar",
-                            title: "Akar kuadrat",
-                            action: () => insertSnippet("$\\sqrt{", "}$", "x"),
-                          },
-                          {
-                            label: "Langkah =",
-                            title: "Persamaan sejajar",
-                            action: () =>
-                              insertSnippet(
-                                "\n[langkah]\n2x + 4 = 10\n2x = 6\nx = 3\n[/langkah]\n",
-                                "",
-                                "",
-                              ),
-                          },
-                          {
-                            label: "Tabel",
-                            title: "Tabel Markdown",
-                            action: () =>
-                              insertSnippet(
-                                "\n| Variabel | Nilai |\n| :--- | :---: |\n| X | 10 |\n| Y | 20 |\n",
-                                "",
-                                "",
-                              ),
-                          },
-                          {
-                            label: "$$ Blok",
-                            title: "Rumus display",
-                            action: () =>
-                              insertSnippet("\n$$\n", "\n$$\n", "\\frac{a}{b}"),
-                          },
-                          {
-                            label: "> Catatan",
-                            title: "Kotak catatan",
-                            action: () =>
-                              insertSnippet("\n> ", "", "Catatan penting"),
-                          },
-                        ].map((tool) => (
-                          <button
-                            key={tool.label}
-                            type="button"
-                            title={tool.title}
-                            onClick={tool.action}
-                            className="rounded-md border border-border bg-muted/60 px-2.5 py-1 text-xs font-medium text-foreground hover:bg-accent cursor-pointer min-h-[32px]"
-                          >
-                            {tool.label}
-                          </button>
-                        ))}
-                        <button
-                          type="button"
-                          onClick={() => setShowSymbols((s) => !s)}
-                          className={cn(
-                            "rounded-md border px-2.5 py-1 text-xs font-medium cursor-pointer min-h-[32px]",
-                            showSymbols
-                              ? "border-primary bg-primary text-primary-foreground"
-                              : "border-border bg-muted/60 text-foreground hover:bg-accent",
-                          )}
-                        >
-                          Simbol {showSymbols ? "▲" : "▼"}
-                        </button>
-                      </div>
-
-                      {showSymbols && (
-                        <div className="flex flex-wrap gap-1 border-t border-border pt-2">
-                          {SYMBOL_SHELF.map((sym) => (
-                            <button
-                              key={sym}
-                              type="button"
-                              onClick={() => insertSnippet(sym, "", "")}
-                              className="inline-flex size-8 items-center justify-center rounded border border-border bg-background text-sm hover:bg-accent cursor-pointer"
-                            >
-                              {sym}
-                            </button>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-
                     <div className="space-y-2">
                       <label
                         htmlFor="field-question"
@@ -1499,12 +1353,14 @@ export function AdminPage({ isDark, onToggleTheme }: AdminPageProps) {
                       >
                         Pertanyaan <span className="text-destructive">*</span>
                       </label>
+                      <FormattingToolbar
+                        onInsert={(b, a, p) => insertSnippet("question", b, a, p)}
+                      />
                       <Textarea
                         id="field-question"
                         ref={questionRef}
                         rows={4}
                         value={form.question}
-                        onFocus={() => setActiveField("question")}
                         onChange={(e) =>
                           setForm((p) => ({ ...p, question: e.target.value }))
                         }
@@ -1658,12 +1514,14 @@ export function AdminPage({ isDark, onToggleTheme }: AdminPageProps) {
                         Pembahasan Lengkap{" "}
                         <span className="text-destructive">*</span>
                       </label>
+                      <FormattingToolbar
+                        onInsert={(b, a, p) => insertSnippet("explanation", b, a, p)}
+                      />
                       <Textarea
                         id="field-explanation"
                         ref={explanationRef}
                         rows={6}
                         value={form.explanation}
-                        onFocus={() => setActiveField("explanation")}
                         onChange={(e) =>
                           setForm((p) => ({
                             ...p,
