@@ -1,6 +1,7 @@
 export interface Env {
   DB?: D1Database;
   quiz_db?: D1Database;
+  ASSETS?: Fetcher;
   DISCORD_PUBLIC_KEY: string;
   DISCORD_BOT_TOKEN: string;
   DISCORD_CHANNEL_ID: string;
@@ -37,6 +38,8 @@ export interface QuestionInput {
   explanation: string;
   explanation_image_url?: string | null;
   duration_hours?: number | null;
+  scheduled_at?: string | null;
+  publish_at?: string | null;
   mention?: MentionTarget;
   mention_role_id?: string | null;
 }
@@ -63,6 +66,11 @@ export interface QuestionRow {
   explanation_image_url: string | null;
   is_closed: number;
   closes_at: string | null;
+  publish_at: string | null;
+  published_at: string | null;
+  duration_hours: number | null;
+  mention_target: MentionTarget;
+  mention_role_id: string | null;
   public_origin: string | null;
   channel_id: string | null;
   message_id: string | null;

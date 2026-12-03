@@ -19,11 +19,6 @@ import {
   parseSqliteUtcToUnix,
   SLASH_COMMANDS_DEFINITION,
 } from "./discord";
-import { renderAdminPage } from "./templates/admin";
-import {
-  renderExplanationPage,
-  renderNotFoundExplanationPage,
-} from "./templates/explanation";
 import {
   CategoryStatEntry,
   DiscordInteraction,
@@ -50,9 +45,6 @@ const ALLOWED_IMAGE_TYPES = new Set([
 ]);
 const MAX_IMAGE_BYTES = 750 * 1024;
 
-const HTML_CSP =
-  "default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://fonts.googleapis.com; font-src 'self' https://cdn.jsdelivr.net https://fonts.gstatic.com; img-src 'self' https: http: data: blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self';";
-
 function getDb(env: Env): D1Database {
   const db = env.quiz_db ?? env.DB;
   if (!db) {
@@ -77,6 +69,29 @@ function computeClosesAt(hours: number | null | undefined): string | null {
     .replace("T", " ");
 }
 
+function normalizeScheduledAt(raw: unknown, index: number): string | null {
+  if (raw === undefined || raw === null) return null;
+  if (typeof raw !== "string") {
+    throw new Error(`Item #${index + 1}: "scheduled_at" harus berupa string tanggal/waktu.`);
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  // Treat plain "YYYY-MM-DD HH:MM(:SS)" as UTC unless timezone offset is specified
+  const normalizedInput = /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(:\d{2})?$/.test(trimmed)
+    ? `${trimmed.replace(" ", "T")}Z`
+    : trimmed;
+
+  const parsed = new Date(normalizedInput);
+  if (Number.isNaN(parsed.getTime())) {
+    throw new Error(
+      `Item #${index + 1}: format "scheduled_at" tidak valid ("${trimmed}"). Gunakan ISO-8601 atau YYYY-MM-DD HH:MM.`
+    );
+  }
+
+  return parsed.toISOString().slice(0, 19).replace("T", " ");
+}
+
 function jsonResponse(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
     status,
@@ -85,20 +100,6 @@ function jsonResponse(data: unknown, status = 200): Response {
       "X-Content-Type-Options": "nosniff",
       "Cache-Control": "no-store",
       "Referrer-Policy": "no-referrer",
-    },
-  });
-}
-
-function htmlResponse(html: string, status = 200): Response {
-  return new Response(html, {
-    status,
-    headers: {
-      "Content-Type": "text/html; charset=utf-8",
-      "X-Content-Type-Options": "nosniff",
-      "X-Frame-Options": "DENY",
-      "Referrer-Policy": "no-referrer",
-      "Cache-Control": "no-store",
-      "Content-Security-Policy": HTML_CSP,
     },
   });
 }
@@ -167,6 +168,7 @@ interface NormalizedQuestionPayload {
   explanation: string;
   explanation_image_url: string | null;
   duration_hours?: number | null;
+  scheduled_at?: string | null;
   mention: MentionTarget;
   mention_role_id: string | null;
 }
@@ -298,6 +300,7 @@ function validateQuestionInput(
       "explanation_image_url"
     ),
     duration_hours: durationHours,
+    scheduled_at: normalizeScheduledAt(obj.scheduled_at ?? obj.publish_at, index),
     mention: mentionRaw as MentionTarget,
     mention_role_id: optStr("mention_role_id"),
   };
@@ -424,18 +427,88 @@ async function closeAndRecapQuestion(
   }
 }
 
+async function postQuestionToDiscord(
+  env: Env,
+  row: QuestionRow,
+  mention: MentionTarget,
+  mentionRoleId: string | null | undefined,
+  origin: string
+): Promise<{ id: string; channel_id: string }> {
+  const mentionData = buildMentionPayload(
+    mention,
+    mentionRoleId ?? env.DISCORD_PING_ROLE_ID
+  );
+  const initialStats = computeStats(0, 0, 0);
+  const payload = {
+    ...mentionData,
+    embeds: buildQuestionEmbeds(row, initialStats, origin),
+    components: buildQuestionComponents(row),
+  };
+
+  const discordRes = await discordRequest(
+    `/channels/${env.DISCORD_CHANNEL_ID}/messages`,
+    "POST",
+    env.DISCORD_BOT_TOKEN,
+    payload
+  );
+
+  if (!discordRes.ok) {
+    const errText = await discordRes.text();
+    throw new Error(
+      `Gagal mengirim soal ke Discord (HTTP ${discordRes.status}): ${errText}`
+    );
+  }
+
+  return (await discordRes.json()) as { id: string; channel_id: string };
+}
+
+async function publishQueuedRow(
+  env: Env,
+  row: QuestionRow,
+  origin: string
+): Promise<QuestionRow> {
+  const messageData = await postQuestionToDiscord(
+    env,
+    row,
+    row.mention_target ?? "none",
+    row.mention_role_id,
+    origin
+  );
+  const closesAt = computeClosesAt(row.duration_hours);
+  const db = getDb(env);
+
+  const updated = await db
+    .prepare(
+      `UPDATE questions
+       SET published_at = datetime('now'),
+           closes_at = COALESCE(?, closes_at),
+           channel_id = ?,
+           message_id = ?
+       WHERE id = ?
+       RETURNING *`
+    )
+    .bind(closesAt, messageData.channel_id, messageData.id, row.id)
+    .first<QuestionRow>();
+
+  return updated ?? row;
+}
+
 async function createAndPublishQuestion(
   input: NormalizedQuestionPayload,
   env: Env,
   origin: string
-): Promise<{ id: number; slug: string; channel_id: string; message_id: string }> {
-  const mentionData = buildMentionPayload(
-    input.mention,
-    input.mention_role_id ?? env.DISCORD_PING_ROLE_ID
-  );
+): Promise<{
+  id: number;
+  slug: string;
+  status: "published" | "scheduled";
+  publish_at: string | null;
+  channel_id: string | null;
+  message_id: string | null;
+}> {
   const db = getDb(env);
   const slug = generateRandomSlug();
-  const closesAt = computeClosesAt(input.duration_hours);
+  const isScheduled = Boolean(input.scheduled_at);
+  const closesAt = isScheduled ? null : computeClosesAt(input.duration_hours);
 
   const insertResult = await db
     .prepare(
@@ -444,8 +517,13 @@ async function createAndPublishQuestion(
         option_a, option_b, option_c, option_d, option_e,
         score_a, score_b, score_c, score_d, score_e,
         correct_option, explanation, explanation_image_url,
-        closes_at, public_origin
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        closes_at, publish_at, published_at, duration_hours,
+        mention_target, mention_role_id, public_origin
+      ) VALUES (
+        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+        CASE WHEN ? IS NULL THEN datetime('now') ELSE NULL END,
+        ?, ?, ?, ?
+      )
       RETURNING *`
     )
     .bind(
@@ -468,6 +546,11 @@ async function createAndPublishQuestion(
       input.explanation,
       input.explanation_image_url,
       closesAt,
+      input.scheduled_at ?? null,
+      input.scheduled_at ?? null,
+      input.duration_hours ?? null,
+      input.mention,
+      input.mention_role_id,
       origin
     )
     .first<QuestionRow>();
@@ -476,35 +559,30 @@ async function createAndPublishQuestion(
     throw new Error("Gagal menyimpan soal ke database D1.");
   }
 
-  const initialStats = computeStats(0, 0, 0);
-  const payload = {
-    ...mentionData,
-    embeds: buildQuestionEmbeds(insertResult, initialStats, origin),
-    components: buildQuestionComponents(insertResult),
-  };
-
-  const discordRes = await discordRequest(
-    `/channels/${env.DISCORD_CHANNEL_ID}/messages`,
-    "POST",
-    env.DISCORD_BOT_TOKEN,
-    payload
-  );
-
-  if (!discordRes.ok) {
-    const errText = await discordRes.text();
-    await db
-      .prepare("DELETE FROM questions WHERE id = ?")
-      .bind(insertResult.id)
-      .run();
-    throw new Error(
-      `Gagal mengirim soal ke Discord (HTTP ${discordRes.status}): ${errText}`
-    );
+  if (isScheduled) {
+    return {
+      id: insertResult.id,
+      slug: insertResult.slug,
+      status: "scheduled",
+      publish_at: insertResult.publish_at,
+      channel_id: null,
+      message_id: null,
+    };
   }
 
-  const messageData = (await discordRes.json()) as {
-    id: string;
-    channel_id: string;
-  };
+  let messageData: { id: string; channel_id: string };
+  try {
+    messageData = await postQuestionToDiscord(
+      env,
+      insertResult,
+      input.mention,
+      input.mention_role_id,
+      origin
+    );
+  } catch (err) {
+    await db.prepare("DELETE FROM questions WHERE id = ?").bind(insertResult.id).run();
+    throw err;
+  }
 
   await db
     .prepare("UPDATE questions SET channel_id = ?, message_id = ? WHERE id = ?")
@@ -514,6 +592,8 @@ async function createAndPublishQuestion(
   return {
     id: insertResult.id,
     slug: insertResult.slug,
+    status: "published",
+    publish_at: null,
     channel_id: messageData.channel_id,
     message_id: messageData.id,
   };
@@ -565,8 +645,10 @@ async function handleUploadQuestions(
   const created: Array<{
     id: number;
     slug: string;
-    channel_id: string;
-    message_id: string;
+    status: "published" | "scheduled";
+    publish_at: string | null;
+    channel_id: string | null;
+    message_id: string | null;
   }> = [];
   for (const q of validated) {
     try {
@@ -628,10 +710,19 @@ async function handleUpdateQuestion(
     return jsonResponse({ error: "Soal tidak ditemukan." }, 404);
   }
 
-  const nextClosesAt =
-    parsed.duration_hours === undefined
-      ? existing.closes_at
-      : computeClosesAt(parsed.duration_hours);
+  const isAlreadyPublished = existing.published_at !== null || Boolean(existing.message_id);
+  const nextPublishAt = isAlreadyPublished
+    ? existing.publish_at
+    : parsed.scheduled_at !== undefined
+    ? parsed.scheduled_at
+    : existing.publish_at;
+  const nextDuration =
+    parsed.duration_hours === undefined ? existing.duration_hours : parsed.duration_hours;
+  const nextClosesAt = !isAlreadyPublished
+    ? null
+    : parsed.duration_hours === undefined
+    ? existing.closes_at
+    : computeClosesAt(parsed.duration_hours);
 
   const updated = await db
     .prepare(
@@ -640,7 +731,9 @@ async function handleUpdateQuestion(
         option_a = ?, option_b = ?, option_c = ?, option_d = ?, option_e = ?,
         score_a = ?, score_b = ?, score_c = ?, score_d = ?, score_e = ?,
         correct_option = ?, explanation = ?, explanation_image_url = ?,
-        closes_at = ?, public_origin = COALESCE(public_origin, ?)
+        closes_at = ?, publish_at = ?, duration_hours = ?,
+        mention_target = ?, mention_role_id = ?,
+        public_origin = COALESCE(public_origin, ?)
        WHERE id = ?
        RETURNING *`
     )
@@ -663,6 +756,10 @@ async function handleUpdateQuestion(
       parsed.explanation,
       parsed.explanation_image_url,
       nextClosesAt,
+      nextPublishAt,
+      nextDuration,
+      parsed.mention,
+      parsed.mention_role_id,
       origin,
       questionId
     )
@@ -854,6 +951,41 @@ async function handleLockQuestion(
 
   await syncDiscordMessage(env, updated, origin);
   return jsonResponse({ ok: true, is_closed: updated.is_closed });
+}
+
+async function handlePublishQuestionNow(
+  request: Request,
+  env: Env,
+  questionId: number,
+  origin: string
+): Promise<Response> {
+  if (!(await isAuthorizedAdmin(request, env))) {
+    return jsonResponse({ error: "Unauthorized: ADMIN_SECRET tidak valid." }, 401);
+  }
+
+  const db = getDb(env);
+  const existing = await db
+    .prepare("SELECT * FROM questions WHERE id = ?")
+    .bind(questionId)
+    .first<QuestionRow>();
+
+  if (!existing) {
+    return jsonResponse({ error: "Soal tidak ditemukan." }, 404);
+  }
+
+  if (existing.published_at !== null && existing.message_id) {
+    return jsonResponse({ error: "Soal ini sudah diposting ke Discord." }, 400);
+  }
+
+  try {
+    const published = await publishQueuedRow(env, existing, existing.public_origin || origin);
+    return jsonResponse({ ok: true, question: published });
+  } catch (err) {
+    return jsonResponse(
+      { error: err instanceof Error ? err.message : "Gagal memposting soal terjadwal." },
+      502
+    );
+  }
 }
 
 async function handleDeleteQuestion(
@@ -1058,23 +1190,53 @@ async function handleRegisterSlashCommands(
   return jsonResponse({ ok: true, application_id: appId, commands });
 }
 
-async function handleExplanationPage(
-  slug: string,
-  env: Env,
-  origin: string
-): Promise<Response> {
+async function handlePublicQuestion(slug: string, env: Env): Promise<Response> {
   const db = getDb(env);
   const question = await db
-    .prepare("SELECT * FROM questions WHERE slug = ?")
+    .prepare(
+      `SELECT
+        id, slug, category, question_type, question, question_image_url,
+        option_a, option_b, option_c, option_d, option_e,
+        score_a, score_b, score_c, score_d, score_e,
+        correct_option, explanation, explanation_image_url,
+        is_closed, closes_at
+       FROM questions
+       WHERE slug = ?`
+    )
     .bind(slug)
     .first<QuestionRow>();
 
   if (!question) {
-    return htmlResponse(renderNotFoundExplanationPage(), 404);
+    return jsonResponse({ error: "Pembahasan tidak ditemukan." }, 404);
   }
 
   const stats = await fetchQuestionStats(db, question.id);
-  return htmlResponse(renderExplanationPage({ question, stats, origin }));
+  return jsonResponse({
+    ok: true,
+    question: {
+      slug: question.slug,
+      category: question.category,
+      question_type: question.question_type,
+      question: question.question,
+      question_image_url: question.question_image_url,
+      option_a: question.option_a,
+      option_b: question.option_b,
+      option_c: question.option_c,
+      option_d: question.option_d,
+      option_e: question.option_e,
+      score_a: question.score_a,
+      score_b: question.score_b,
+      score_c: question.score_c,
+      score_d: question.score_d,
+      score_e: question.score_e,
+      correct_option: question.correct_option,
+      explanation: question.explanation,
+      explanation_image_url: question.explanation_image_url,
+      is_closed: question.is_closed,
+      closes_at: question.closes_at,
+    },
+    stats,
+  });
 }
 
 async function handleInteractions(
@@ -1380,17 +1542,15 @@ export default {
     const url = new URL(request.url);
     const { pathname, origin } = url;
 
-    if (request.method === "GET" && pathname === "/") {
-      return jsonResponse({ ok: true, service: "discord-quiz-bot", version: 4 });
+    if (request.method === "GET" && pathname === "/api/health") {
+      return jsonResponse({ ok: true, service: "discord-quiz-bot", version: 5 });
     }
 
-    if (request.method === "GET" && pathname === "/admin") {
-      return htmlResponse(renderAdminPage());
-    }
-
-    const qPageMatch = /^\/q\/([a-z0-9_-]{8,64})$/i.exec(pathname);
-    if (request.method === "GET" && qPageMatch) {
-      return handleExplanationPage(qPageMatch[1], env, origin);
+    const publicQMatch = /^\/api\/public\/questions\/([a-z0-9_-]{8,64})$/i.exec(
+      pathname
+    );
+    if (request.method === "GET" && publicQMatch) {
+      return handlePublicQuestion(publicQMatch[1], env);
     }
 
     const mediaMatch = /^\/media\/([a-f0-9-]+)$/i.exec(pathname);
@@ -1443,6 +1603,11 @@ export default {
       return handleLockQuestion(request, env, Number(lockMatch[1]), origin);
     }
 
+    const publishMatch = /^\/api\/questions\/(\d+)\/publish$/.exec(pathname);
+    if (request.method === "POST" && publishMatch) {
+      return handlePublishQuestionNow(request, env, Number(publishMatch[1]), origin);
+    }
+
     const deleteMatch = /^\/api\/questions\/(\d+)$/.exec(pathname);
     if (request.method === "DELETE" && deleteMatch) {
       return handleDeleteQuestion(request, env, Number(deleteMatch[1]));
@@ -1450,6 +1615,10 @@ export default {
 
     if (request.method === "POST" && pathname === "/interactions") {
       return handleInteractions(request, env, ctx, origin);
+    }
+
+    if (env.ASSETS) {
+      return env.ASSETS.fetch(request);
     }
 
     return new Response("Not Found", { status: 404 });
@@ -1461,10 +1630,44 @@ export default {
     _ctx: ExecutionContext
   ): Promise<void> {
     const db = getDb(env);
+
+    // 1. Publish due scheduled feed items
+    const dueScheduled = await db
+      .prepare(
+        `SELECT * FROM questions
+         WHERE published_at IS NULL
+           AND publish_at IS NOT NULL
+           AND publish_at <= datetime('now')
+         ORDER BY publish_at ASC, id ASC
+         LIMIT 15`
+      )
+      .all<QuestionRow>();
+
+    for (let i = 0; i < dueScheduled.results.length; i++) {
+      const queued = dueScheduled.results[i];
+      try {
+        const origin =
+          queued.public_origin ||
+          env.PUBLIC_URL ||
+          "https://discord-quiz-bot.iglow.workers.dev";
+        await publishQueuedRow(env, queued, origin);
+        if (i + 1 < dueScheduled.results.length) {
+          await new Promise((resolve) => setTimeout(resolve, 350));
+        }
+      } catch (err) {
+        console.error(
+          `Failed to publish scheduled question #${queued.id}:`,
+          err instanceof Error ? err.message : err
+        );
+      }
+    }
+
+    // 2. Auto-close and recap expired published questions
     const expired = await db
       .prepare(
         `SELECT id FROM questions
          WHERE is_closed = 0
+           AND published_at IS NOT NULL
            AND closes_at IS NOT NULL
            AND closes_at <= datetime('now')
          LIMIT 20`
