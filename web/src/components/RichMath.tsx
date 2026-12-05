@@ -117,9 +117,20 @@ function isMarkdownTableSeparator(line: string): boolean {
   return /^\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?$/.test(trimmed);
 }
 
+function isPlainPipeTableRow(line: string): boolean {
+  const trimmed = line.trim();
+  return trimmed.startsWith("|") && trimmed.endsWith("|") && trimmed.length >= 3 && !isMarkdownTableSeparator(trimmed);
+}
+
 function splitTableRow(line: string): string[] {
   const stripped = line.trim().replace(/^\|/, "").replace(/\|$/, "");
   return stripped.split("|").map((cell) => cell.trim());
+}
+
+function isHeaderlessTableStart(lines: string[], idx: number): boolean {
+  if (!isPlainPipeTableRow(lines[idx])) return false;
+  if (idx + 1 < lines.length && isPlainPipeTableRow(lines[idx + 1])) return true;
+  return splitTableRow(lines[idx]).length >= 2;
 }
 
 export function renderRichTextToHtml(source: string): string {
@@ -159,7 +170,7 @@ export function renderRichTextToHtml(source: string): string {
       continue;
     }
 
-    // Markdown table
+    // Markdown table (with header)
     if (trimmed.includes("|") && i + 1 < lines.length && isMarkdownTableSeparator(lines[i + 1])) {
       const headers = splitTableRow(lines[i]);
       i += 2;
@@ -168,13 +179,27 @@ export function renderRichTextToHtml(source: string): string {
         bodyRows.push(splitTableRow(lines[i]));
         i += 1;
       }
-      const headHtml = `<thead><tr>${headers.map((cell) => `<th>${renderInlineFormatting(cell)}</th>`).join("")}</tr></thead>`;
+      const headHtml = `<thead><tr>${headers.map((cell) => `<th>${cell ? renderInlineFormatting(cell) : "&nbsp;"}</th>`).join("")}</tr></thead>`;
       const bodyHtml = bodyRows.length
         ? `<tbody>${bodyRows
-            .map((row) => `<tr>${row.map((cell) => `<td>${renderInlineFormatting(cell)}</td>`).join("")}</tr>`)
+            .map((row) => `<tr>${row.map((cell) => `<td>${cell ? renderInlineFormatting(cell) : "&nbsp;"}</td>`).join("")}</tr>`)
             .join("")}</tbody>`
         : "";
-      output.push(`<div class="overflow-x-auto my-3"><table>${headHtml}${bodyHtml}</table></div>`);
+      output.push(`<div class="table-scroll"><table>${headHtml}${bodyHtml}</table></div>`);
+      continue;
+    }
+
+    // Headerless table (all cells normal, no header background)
+    if (isHeaderlessTableStart(lines, i)) {
+      const plainRows: string[][] = [];
+      while (i < lines.length && isPlainPipeTableRow(lines[i])) {
+        plainRows.push(splitTableRow(lines[i]));
+        i += 1;
+      }
+      const bodyHtml = `<tbody>${plainRows
+        .map((row) => `<tr>${row.map((cell) => `<td>${cell ? renderInlineFormatting(cell) : "&nbsp;"}</td>`).join("")}</tr>`)
+        .join("")}</tbody>`;
+      output.push(`<div class="table-scroll"><table>${bodyHtml}</table></div>`);
       continue;
     }
 
@@ -232,7 +257,8 @@ export function renderRichTextToHtml(source: string): string {
         /^#{1,3}\s+/.test(nextTrimmed) ||
         /^[-*•]\s+/.test(nextTrimmed) ||
         /^\d+\.\s+/.test(nextTrimmed) ||
-        (nextTrimmed.includes("|") && i + 1 < lines.length && isMarkdownTableSeparator(lines[i + 1]))
+        (nextTrimmed.includes("|") && i + 1 < lines.length && isMarkdownTableSeparator(lines[i + 1])) ||
+        isHeaderlessTableStart(lines, i)
       ) {
         break;
       }

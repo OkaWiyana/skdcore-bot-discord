@@ -188,7 +188,7 @@ export function DiscordPreview({ state }: { state: PreviewFormState }) {
             <div className="whitespace-pre-wrap text-[13px] leading-relaxed text-[#dbdee1]">
               {state.explanation.trim()
                 ? formatDiscordPlain(state.explanation)
-                : "Pembahasan lengkap akan dikirim ke peserta sebagai balasan pribadi (ephemeral)."}
+                : "Pembahasan lengkap akan dikirim pribadi ke peserta setelah menjawab."}
             </div>
             {state.explanationImageUrl.trim() && (
               <img
@@ -225,7 +225,7 @@ export function DiscordPreview({ state }: { state: PreviewFormState }) {
               </Badge>
             </div>
             <span className="text-xs text-muted-foreground">
-              Halaman Baca Siswa (/q/...)
+              Halaman Baca Peserta
             </span>
           </div>
 
@@ -237,7 +237,7 @@ export function DiscordPreview({ state }: { state: PreviewFormState }) {
               text={
                 state.question.trim()
                   ? state.question
-                  : "Tulis soal untuk melihat hasil render KaTeX dan layout web."
+                  : "Pertanyaan soal akan muncul di sini."
               }
             />
             {state.questionImageUrl.trim() && (
@@ -299,7 +299,7 @@ export function DiscordPreview({ state }: { state: PreviewFormState }) {
               text={
                 state.explanation.trim()
                   ? state.explanation
-                  : "Tulis pembahasan dengan KaTeX ($...$), [langkah], atau tabel Markdown."
+                  : "Pembahasan lengkap akan muncul di sini."
               }
             />
             {state.explanationImageUrl.trim() && (

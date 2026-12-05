@@ -111,6 +111,40 @@ export function formatDiscordPlain(text: string): string {
     "+": "⁺",
   };
 
+  const isSep = (line: string) => /^\|[\s:|-]+\|$/.test(line.trim());
+  const isPipeRow = (line: string) => {
+    const t = line.trim();
+    return t.startsWith("|") && t.endsWith("|") && t.length >= 3 && !isSep(t);
+  };
+  const splitCells = (line: string) =>
+    line.trim().slice(1, -1).split("|").map((c) => c.trim());
+
+  const formatPipeRows = (tblLines: string[], withHeaderDivider: boolean) => {
+    const rows = tblLines.map(splitCells);
+    const cols = rows.reduce((m, r) => Math.max(m, r.length), 0);
+    const widths = Array.from({ length: cols }, (_, c) =>
+      rows.reduce((m, r) => Math.max(m, (r[c] ?? "").length), 0)
+    );
+    return rows
+      .map((r, rIdx) => {
+        const rowStr = widths
+          .map((w, c) => {
+            const val = r[c] ?? "";
+            return val + " ".repeat(Math.max(0, w - val.length));
+          })
+          .join(" | ");
+        if (withHeaderDivider && rIdx === 0) {
+          return (
+            rowStr +
+            "\n" +
+            widths.map((w) => "-".repeat(Math.max(1, w))).join("-+-")
+          );
+        }
+        return rowStr;
+      })
+      .join("\n");
+  };
+
   const rawLinesAll = String(text || "").split(/\r?\n/);
   const tableOut: string[] = [];
   for (let i = 0; i < rawLinesAll.length; i++) {
@@ -119,7 +153,7 @@ export function formatDiscordPlain(text: string): string {
       tLine.startsWith("|") &&
       tLine.endsWith("|") &&
       i + 1 < rawLinesAll.length &&
-      /^\|[\s:|-]+\|$/.test(rawLinesAll[i + 1].trim())
+      isSep(rawLinesAll[i + 1])
     ) {
       const tblLines = [tLine];
       i += 2;
@@ -132,35 +166,20 @@ export function formatDiscordPlain(text: string): string {
         tblLines.push(r);
         i++;
       }
-      const rows = tblLines.map((r) =>
-        r
-          .slice(1, -1)
-          .split("|")
-          .map((c) => c.trim())
-      );
-      const cols = rows.reduce((m, r) => Math.max(m, r.length), 0);
-      const widths = Array.from({ length: cols }, (_, c) =>
-        rows.reduce((m, r) => Math.max(m, (r[c] ?? "").length), 0)
-      );
-      const formattedTbl = rows
-        .map((r, rIdx) => {
-          const rowStr = widths
-            .map((w, c) => {
-              const val = r[c] ?? "";
-              return val + " ".repeat(Math.max(0, w - val.length));
-            })
-            .join(" | ");
-          if (rIdx === 0) {
-            return (
-              rowStr +
-              "\n" +
-              widths.map((w) => "-".repeat(Math.max(1, w))).join("-+-")
-            );
-          }
-          return rowStr;
-        })
-        .join("\n");
-      tableOut.push(formattedTbl);
+      tableOut.push(formatPipeRows(tblLines, true));
+      continue;
+    }
+    if (
+      isPipeRow(tLine) &&
+      ((i + 1 < rawLinesAll.length && isPipeRow(rawLinesAll[i + 1])) ||
+        splitCells(tLine).length >= 2)
+    ) {
+      const tblLines = [tLine];
+      while (i + 1 < rawLinesAll.length && isPipeRow(rawLinesAll[i + 1])) {
+        i++;
+        tblLines.push(rawLinesAll[i].trim());
+      }
+      tableOut.push(formatPipeRows(tblLines, false));
       continue;
     }
     tableOut.push(rawLinesAll[i]);

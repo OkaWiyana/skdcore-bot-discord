@@ -35,7 +35,7 @@ import {
 } from "lucide-react";
 import { DiscordPreview } from "@/components/DiscordPreview";
 import { DropzoneField } from "@/components/DropzoneField";
-import { FormattingToolbar } from "@/components/FormattingToolbar";
+import { WordEditor } from "@/components/WordEditor";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -107,7 +107,8 @@ interface FeedbackBanner {
 }
 
 interface QuizFormState {
-  category: string;
+  categoryPreset: string;
+  categoryDetail: string;
   questionType: QuestionType;
   question: string;
   questionImageUrl: string;
@@ -123,13 +124,37 @@ interface QuizFormState {
   scheduleWib: string;
 }
 
+function buildCategoryValue(preset: string, detail: string): string {
+  const p = preset.trim();
+  const d = detail.trim();
+  if (!d) return p || "Umum";
+  if (!p) return d;
+  if (d.toLowerCase().startsWith(p.toLowerCase())) return d;
+  return `${p} ${d}`;
+}
+
+function splitCategoryValue(raw: string): { preset: string; detail: string } {
+  const clean = raw.trim();
+  if (!clean) return { preset: "Umum", detail: "" };
+  for (const preset of CATEGORY_PRESETS) {
+    if (clean.toLowerCase() === preset.toLowerCase()) {
+      return { preset, detail: "" };
+    }
+    if (clean.toLowerCase().startsWith(`${preset.toLowerCase()} `)) {
+      return { preset, detail: clean.slice(preset.length).trim() };
+    }
+  }
+  return { preset: "", detail: clean };
+}
+
 function getDefaultTomorrowWibDate(): string {
   const nowPlusDay = new Date(Date.now() + 86400_000 + 7 * 3600_000);
   return nowPlusDay.toISOString().slice(0, 10);
 }
 
 const INITIAL_FORM: QuizFormState = {
-  category: "TIU",
+  categoryPreset: "TIU",
+  categoryDetail: "",
   questionType: "standard",
   question: "",
   questionImageUrl: "",
@@ -161,13 +186,11 @@ export function AdminPage({ isDark, onToggleTheme }: AdminPageProps) {
   const [editingId, setEditingId] = useState<number | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
-  // Textarea refs for docked formatting toolbars
-  const questionRef = useRef<HTMLTextAreaElement>(null);
-  const explanationRef = useRef<HTMLTextAreaElement>(null);
+  // Discord preview modal state
+  const [discordPreviewOpen, setDiscordPreviewOpen] = useState(false);
 
   // Batch JSON / CSV import & schedule feed
-  const [showBatchJson, setShowBatchJson] = useState(false);
-  const [batchFormat, setBatchFormat] = useState<"json" | "csv">("json");
+  const [batchFormat, setBatchFormat] = useState<"json" | "csv">("csv");
   const [batchJsonText, setBatchJsonText] = useState("");
   const [batchCsvText, setBatchCsvText] = useState("");
   const [batchScheduleMode, setBatchScheduleMode] = useState<"now" | "daily">("now");
@@ -181,7 +204,7 @@ export function AdminPage({ isDark, onToggleTheme }: AdminPageProps) {
   const [batchTimesRaw, setBatchTimesRaw] = useState<string>("07:00, 12:30, 19:00");
   const [batchStartDate, setBatchStartDate] = useState<string>(() => getDefaultTomorrowWibDate());
   const [batchMention, setBatchMention] = useState<MentionTarget>("none");
-  const [batchDurationHours, setBatchDurationHours] = useState<string>("24");
+  const [batchDurationHours, setBatchDurationHours] = useState<string>("");
   const [batchSubmitting, setBatchSubmitting] = useState(false);
   const csvFileInputRef = useRef<HTMLInputElement>(null);
 
@@ -230,8 +253,7 @@ export function AdminPage({ isDark, onToggleTheme }: AdminPageProps) {
       if (!token) {
         setFeedback({
           variant: "warning",
-          message:
-            "Masukkan ADMIN_SECRET terlebih dahulu untuk memuat daftar soal.",
+          message: "Masukkan Kata Sandi Admin terlebih dahulu untuk memuat daftar soal.",
         });
         return false;
       }
@@ -342,52 +364,14 @@ export function AdminPage({ isDark, onToggleTheme }: AdminPageProps) {
     }
   }
 
-  function insertSnippet(
-    targetKey: "question" | "explanation",
-    before: string,
-    after = "",
-    placeholder = "",
-  ) {
-    const textarea =
-      targetKey === "question" ? questionRef.current : explanationRef.current;
-    const currentValue = form[targetKey];
-
-    if (!textarea) {
-      setForm((prev) => ({
-        ...prev,
-        [targetKey]: currentValue + before + placeholder + after,
-      }));
-      return;
-    }
-
-    const start = textarea.selectionStart ?? currentValue.length;
-    const end = textarea.selectionEnd ?? currentValue.length;
-    const selected = currentValue.slice(start, end) || placeholder;
-    const nextValue =
-      currentValue.slice(0, start) +
-      before +
-      selected +
-      after +
-      currentValue.slice(end);
-
-    setForm((prev) => ({ ...prev, [targetKey]: nextValue }));
-
-    requestAnimationFrame(() => {
-      textarea.focus();
-      const cursorStart = start + before.length;
-      const cursorEnd = cursorStart + selected.length;
-      textarea.setSelectionRange(cursorStart, cursorEnd);
-    });
-  }
-
   function applyCategoryPreset(preset: string) {
     setForm((prev) => ({
       ...prev,
-      category: preset,
+      categoryPreset: preset,
       questionType:
         preset === "TKP"
           ? "tkp"
-          : prev.category === "TKP"
+          : prev.categoryPreset === "TKP"
             ? "standard"
             : prev.questionType,
     }));
@@ -403,7 +387,7 @@ export function AdminPage({ isDark, onToggleTheme }: AdminPageProps) {
     if (!secret.trim()) {
       setFeedback({
         variant: "warning",
-        message: "Masukkan ADMIN_SECRET terlebih dahulu.",
+        message: "Masukkan Kata Sandi Admin terlebih dahulu.",
       });
       return;
     }
@@ -473,7 +457,7 @@ export function AdminPage({ isDark, onToggleTheme }: AdminPageProps) {
     }
 
     const payload: Record<string, unknown> = {
-      category: form.category.trim() || "Umum",
+      category: buildCategoryValue(form.categoryPreset, form.categoryDetail),
       question_type: form.questionType,
       question: form.question.trim(),
       question_image_url: form.questionImageUrl.trim() || null,
@@ -574,7 +558,7 @@ export function AdminPage({ isDark, onToggleTheme }: AdminPageProps) {
     if (!secret.trim()) {
       setFeedback({
         variant: "warning",
-        message: "Masukkan ADMIN_SECRET terlebih dahulu.",
+        message: "Masukkan Kata Sandi Admin terlebih dahulu.",
       });
       return;
     }
@@ -657,7 +641,6 @@ export function AdminPage({ isDark, onToggleTheme }: AdminPageProps) {
       });
       if (batchFormat === "csv") setBatchCsvText("");
       else setBatchJsonText("");
-      setShowBatchJson(false);
       await loadQuestions();
     } catch (error) {
       setFeedback({
@@ -699,8 +682,10 @@ export function AdminPage({ isDark, onToggleTheme }: AdminPageProps) {
 
   function startEditQuestion(q: QuestionItem) {
     const isQueued = !q.published_at && Boolean(q.publish_at);
+    const { preset, detail } = splitCategoryValue(q.category ?? "");
     setForm({
-      category: q.category?.trim() || "Umum",
+      categoryPreset: preset,
+      categoryDetail: detail,
       questionType: q.question_type === "tkp" ? "tkp" : "standard",
       question: q.question,
       questionImageUrl: q.question_image_url ?? "",
@@ -885,7 +870,7 @@ export function AdminPage({ isDark, onToggleTheme }: AdminPageProps) {
     if (!secret.trim()) {
       setFeedback({
         variant: "warning",
-        message: "Masukkan ADMIN_SECRET terlebih dahulu.",
+        message: "Masukkan Kata Sandi Admin terlebih dahulu.",
       });
       return;
     }
@@ -1055,7 +1040,7 @@ export function AdminPage({ isDark, onToggleTheme }: AdminPageProps) {
     <div className="min-h-screen bg-background text-foreground">
       {/* Top Navbar */}
       <header className="sticky top-0 z-30 border-b border-border bg-background/95 backdrop-blur-sm">
-        <div className="mx-auto flex max-w-7xl flex-col gap-3 px-4 py-3 sm:px-6 lg:flex-row lg:items-center lg:justify-between">
+        <div className="mx-auto flex max-w-5xl flex-col gap-3 px-4 py-3 sm:px-6 lg:flex-row lg:items-center lg:justify-between">
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-3 min-w-0">
               <img
@@ -1073,8 +1058,7 @@ export function AdminPage({ isDark, onToggleTheme }: AdminPageProps) {
                   </Badge>
                 </div>
                 <p className="truncate text-xs text-muted-foreground">
-                  Buat soal TIU/TWK/TKP, sinkron ke Discord, dan pantau
-                  leaderboard
+                  Buat soal latihan dan kelola klasemen Discord
                 </p>
               </div>
             </div>
@@ -1113,9 +1097,9 @@ export function AdminPage({ isDark, onToggleTheme }: AdminPageProps) {
                   type={showSecret ? "text" : "password"}
                   value={secret}
                   onChange={(e) => handleSecretChange(e.target.value)}
-                  placeholder="Masukkan ADMIN_SECRET..."
-                  aria-label="ADMIN_SECRET"
-                  className="pl-9 pr-10 font-mono text-xs"
+                  placeholder="Kata sandi admin..."
+                  aria-label="Kata sandi admin"
+                  className="pl-9 pr-10 text-xs"
                 />
                 <button
                   type="button"
@@ -1167,7 +1151,7 @@ export function AdminPage({ isDark, onToggleTheme }: AdminPageProps) {
         </div>
       </header>
 
-      <main className="mx-auto max-w-7xl px-4 py-5 sm:px-6 space-y-5">
+      <main className="mx-auto max-w-5xl px-4 py-5 sm:px-6 space-y-5">
         {feedback && (
           <Alert
             variant={feedback.variant}
@@ -1189,11 +1173,15 @@ export function AdminPage({ isDark, onToggleTheme }: AdminPageProps) {
           <TabsList className="w-full sm:w-auto">
             <TabsTrigger value="compose">
               <Plus className="size-4" />
-              {editingId ? `Edit Soal #${editingId}` : "Buat & Kirim Soal"}
+              {editingId ? `Edit Soal #${editingId}` : "Buat Soal"}
+            </TabsTrigger>
+            <TabsTrigger value="import">
+              <FileSpreadsheet className="size-4" />
+              Import & Jadwal
             </TabsTrigger>
             <TabsTrigger value="questions">
               <ListChecks className="size-4" />
-              Daftar Soal & Peserta
+              Daftar Soal
               {questions.length > 0 && (
                 <Badge variant="secondary" className="ml-1">
                   {questions.length}
@@ -1202,18 +1190,14 @@ export function AdminPage({ isDark, onToggleTheme }: AdminPageProps) {
             </TabsTrigger>
             <TabsTrigger value="leaderboard">
               <Trophy className="size-4" />
-              Leaderboard & Bot
+              Klasemen & Bot
             </TabsTrigger>
           </TabsList>
 
           {/* TAB 1: COMPOSE */}
           <TabsContent value="compose">
-            <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 items-start">
-              {/* Left Form */}
-              <form
-                onSubmit={handleSubmitQuestion}
-                className="space-y-5 lg:col-span-7"
-              >
+            <div className="space-y-5">
+              <form onSubmit={handleSubmitQuestion} className="space-y-5">
                 {editingId !== null && (
                   <Alert
                     variant="info"
@@ -1221,11 +1205,10 @@ export function AdminPage({ isDark, onToggleTheme }: AdminPageProps) {
                   >
                     <div>
                       <p className="font-semibold text-sm">
-                        Mode Edit Soal #{editingId}
+                        Mengubah Soal #{editingId}
                       </p>
                       <p className="text-xs opacity-90">
-                        Perubahan akan langsung memperbarui database dan embed
-                        pesan di Discord.
+                        Perubahan akan langsung memperbarui pesan di Discord.
                       </p>
                     </div>
                     <Button
@@ -1241,11 +1224,7 @@ export function AdminPage({ isDark, onToggleTheme }: AdminPageProps) {
 
                 <Card>
                   <CardHeader>
-                    <CardTitle>Kategori & Sistem Penilaian</CardTitle>
-                    <CardDescription>
-                      Pilih materi SKD dan jenis penilaian (Standar +5/0 atau
-                      TKP Skala 1-5).
-                    </CardDescription>
+                    <CardTitle>Kategori & Sistem Nilai</CardTitle>
                   </CardHeader>
                   <CardContent className="space-y-4">
                     <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -1263,7 +1242,7 @@ export function AdminPage({ isDark, onToggleTheme }: AdminPageProps) {
                               type="button"
                               size="sm"
                               variant={
-                                form.category === preset ? "default" : "outline"
+                                form.categoryPreset === preset ? "default" : "outline"
                               }
                               onClick={() => applyCategoryPreset(preset)}
                             >
@@ -1274,12 +1253,12 @@ export function AdminPage({ isDark, onToggleTheme }: AdminPageProps) {
                         <Input
                           id="field-category"
                           name="category"
-                          value={form.category}
+                          value={form.categoryDetail}
                           onChange={(e) =>
-                            setForm((p) => ({ ...p, category: e.target.value }))
+                            setForm((p) => ({ ...p, categoryDetail: e.target.value }))
                           }
-                          placeholder="Misal: TIU Numerik"
-                          aria-label="Nama kategori"
+                          placeholder="Sub-materi opsional, misal: Deret Angka"
+                          aria-label="Sub-materi kategori opsional"
                         />
                       </div>
 
@@ -1327,7 +1306,7 @@ export function AdminPage({ isDark, onToggleTheme }: AdminPageProps) {
                               TKP (Skala 1-5)
                             </span>
                             <span className="text-[11px] opacity-80">
-                              Setiap opsi punya bobot
+                              Setiap opsi bernilai 1-5
                             </span>
                           </button>
                         </div>
@@ -1338,14 +1317,10 @@ export function AdminPage({ isDark, onToggleTheme }: AdminPageProps) {
 
                 <Card>
                   <CardHeader className="pb-2">
-                    <CardTitle>Konten Soal & Pembahasan</CardTitle>
-                    <CardDescription>
-                      Toolbar rumus & format tersedia langsung di atas kolom
-                      Pertanyaan maupun Pembahasan.
-                    </CardDescription>
+                    <CardTitle>Isi Soal & Pembahasan</CardTitle>
                   </CardHeader>
 
-                  <CardContent className="space-y-5">
+                  <CardContent className="space-y-6">
                     <div className="space-y-2">
                       <label
                         htmlFor="field-question"
@@ -1353,23 +1328,20 @@ export function AdminPage({ isDark, onToggleTheme }: AdminPageProps) {
                       >
                         Pertanyaan <span className="text-destructive">*</span>
                       </label>
-                      <FormattingToolbar
-                        onInsert={(b, a, p) => insertSnippet("question", b, a, p)}
-                      />
-                      <Textarea
+                      <WordEditor
                         id="field-question"
-                        ref={questionRef}
-                        rows={4}
+                        ariaLabel="Pertanyaan"
+                        minHeightClass="min-h-[160px]"
                         value={form.question}
-                        onChange={(e) =>
-                          setForm((p) => ({ ...p, question: e.target.value }))
+                        onChange={(nextVal) =>
+                          setForm((p) => ({ ...p, question: nextVal }))
                         }
-                        placeholder="Tulis pertanyaan soal di sini. Gunakan $...$ untuk rumus KaTeX..."
+                        placeholder="Ketik pertanyaan di sini..."
                       />
                     </div>
 
                     <DropzoneField
-                      label="Gambar Soal (Opsional, cocok untuk soal Figural/Grafik)"
+                      label="Gambar Soal (Opsional)"
                       value={form.questionImageUrl}
                       onChange={(url) =>
                         setForm((p) => ({ ...p, questionImageUrl: url }))
@@ -1384,13 +1356,13 @@ export function AdminPage({ isDark, onToggleTheme }: AdminPageProps) {
                     <div className="space-y-3 border-t border-border pt-4">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <label className="text-xs font-semibold">
-                          Pilihan Jawaban (A-D wajib, E opsional)
+                          Pilihan Jawaban
                         </label>
-                        <span className="text-[11px] text-muted-foreground">
-                          {form.questionType === "tkp"
-                            ? "Skor unik 1-5: memilih skor sama otomatis menukar opsi lain"
-                            : "Klik Kunci di sebelah jawaban benar"}
-                        </span>
+                        {form.questionType === "tkp" && (
+                          <span className="text-[11px] text-muted-foreground">
+                            Skor 1-5 otomatis bertukar jika ada nilai sama
+                          </span>
+                        )}
                       </div>
 
                       <div className="space-y-2.5">
@@ -1404,16 +1376,16 @@ export function AdminPage({ isDark, onToggleTheme }: AdminPageProps) {
                             <div
                               key={letter}
                               className={cn(
-                                "flex flex-col sm:flex-row sm:items-center gap-2 rounded-xl border p-2.5 transition-colors",
+                                "flex flex-col sm:flex-row sm:items-start gap-2.5 rounded-xl border p-2.5 transition-colors",
                                 isCorrect
                                   ? "border-emerald-500/50 bg-emerald-500/6"
                                   : "border-border bg-muted/20",
                               )}
                             >
-                              <div className="flex items-center gap-2 flex-1 min-w-0">
+                              <div className="flex items-start gap-2.5 flex-1 min-w-0">
                                 <span
                                   className={cn(
-                                    "inline-flex size-8 shrink-0 items-center justify-center rounded-lg font-mono text-xs font-bold",
+                                    "mt-1 inline-flex size-8 shrink-0 items-center justify-center rounded-lg font-mono text-xs font-bold",
                                     isCorrect
                                       ? "bg-emerald-700 text-white"
                                       : "bg-card border border-border text-foreground",
@@ -1421,9 +1393,11 @@ export function AdminPage({ isDark, onToggleTheme }: AdminPageProps) {
                                 >
                                   {letter}
                                 </span>
-                                <Input
+                                <Textarea
                                   id={`field-option-${letter.toLowerCase()}`}
                                   name={`option_${letter.toLowerCase()}`}
+                                  autoGrow
+                                  rows={1}
                                   value={form.options[idx]}
                                   onChange={(e) => {
                                     const val = e.target.value;
@@ -1437,14 +1411,15 @@ export function AdminPage({ isDark, onToggleTheme }: AdminPageProps) {
                                   }}
                                   placeholder={
                                     isOptionalE
-                                      ? "Opsi E (opsional)"
-                                      : `Tulis pilihan ${letter}...`
+                                      ? `Pilihan ${letter} (opsional)`
+                                      : `Pilihan ${letter}`
                                   }
                                   aria-label={`Pilihan ${letter}`}
+                                  className="min-h-[44px] py-2"
                                 />
                               </div>
 
-                              <div className="flex items-center justify-end shrink-0">
+                              <div className="flex items-center justify-end shrink-0 sm:pt-0.5">
                                 {form.questionType === "tkp" ? (
                                   <div className="w-full sm:w-28">
                                     <Select
@@ -1514,21 +1489,15 @@ export function AdminPage({ isDark, onToggleTheme }: AdminPageProps) {
                         Pembahasan Lengkap{" "}
                         <span className="text-destructive">*</span>
                       </label>
-                      <FormattingToolbar
-                        onInsert={(b, a, p) => insertSnippet("explanation", b, a, p)}
-                      />
-                      <Textarea
+                      <WordEditor
                         id="field-explanation"
-                        ref={explanationRef}
-                        rows={6}
+                        ariaLabel="Pembahasan Lengkap"
+                        minHeightClass="min-h-[190px]"
                         value={form.explanation}
-                        onChange={(e) =>
-                          setForm((p) => ({
-                            ...p,
-                            explanation: e.target.value,
-                          }))
+                        onChange={(nextVal) =>
+                          setForm((p) => ({ ...p, explanation: nextVal }))
                         }
-                        placeholder="Jelaskan langkah penyelesaian secara runtut. Mendukung KaTeX ($...$), [langkah]...[/langkah], dan tabel."
+                        placeholder="Jelaskan cara penyelesaian di sini..."
                       />
                     </div>
 
@@ -1549,14 +1518,14 @@ export function AdminPage({ isDark, onToggleTheme }: AdminPageProps) {
                 {/* Delivery & Automation Card */}
                 <Card>
                   <CardHeader>
-                    <CardTitle>Pengiriman & Penutupan Otomatis</CardTitle>
+                    <CardTitle>Pengiriman & Waktu Tutup</CardTitle>
                   </CardHeader>
                   <CardContent className="space-y-4">
                     <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                       <div className="space-y-2">
                         <label className="text-xs font-medium text-muted-foreground flex items-center gap-1.5">
                           <Bell className="size-3.5" />
-                          Notifikasi Mention Discord
+                          Notifikasi Discord
                         </label>
                         <Select
                           value={form.notifyMode}
@@ -1571,15 +1540,15 @@ export function AdminPage({ isDark, onToggleTheme }: AdminPageProps) {
                             <SelectValue />
                           </SelectTrigger>
                           <SelectContent>
-                            <SelectItem value="none">Tanpa Mention</SelectItem>
+                            <SelectItem value="none">Tanpa Notifikasi</SelectItem>
                             <SelectItem value="everyone">
                               @everyone (Semua Member)
                             </SelectItem>
                             <SelectItem value="here">
-                              @here (Hanya Online)
+                              @here (Yang Online)
                             </SelectItem>
                             <SelectItem value="role">
-                              Mention Role Tertentu
+                              Tag Role Tertentu
                             </SelectItem>
                           </SelectContent>
                         </Select>
@@ -1593,7 +1562,7 @@ export function AdminPage({ isDark, onToggleTheme }: AdminPageProps) {
                                 notifyRoleId: e.target.value,
                               }))
                             }
-                            placeholder="Tempel Discord Role ID (angka)..."
+                            placeholder="ID Role Discord..."
                             aria-label="Discord Role ID"
                             className="font-mono text-xs"
                           />
@@ -1606,7 +1575,7 @@ export function AdminPage({ isDark, onToggleTheme }: AdminPageProps) {
                           className="text-xs font-medium text-muted-foreground flex items-center gap-1.5"
                         >
                           <Clock className="size-3.5" />
-                          Tutup Otomatis Setelah (Jam)
+                          Batas Waktu Menjawab
                         </label>
                         <Input
                           id="field-duration"
@@ -1620,7 +1589,7 @@ export function AdminPage({ isDark, onToggleTheme }: AdminPageProps) {
                               durationHours: e.target.value,
                             }))
                           }
-                          placeholder="Contoh: 24 (kosong = manual)"
+                          placeholder="Ketik angka jam (atau pilih di bawah)..."
                         />
                         <div className="flex flex-wrap items-center gap-1.5">
                           <Button
@@ -1631,7 +1600,7 @@ export function AdminPage({ isDark, onToggleTheme }: AdminPageProps) {
                               setForm((p) => ({ ...p, durationHours: "" }))
                             }
                           >
-                            Manual
+                            Aktif Terus
                           </Button>
                           {[12, 24, 48].map((h) => (
                             <Button
@@ -1653,10 +1622,14 @@ export function AdminPage({ isDark, onToggleTheme }: AdminPageProps) {
                                 }))
                               }
                             >
-                              {h} jam
+                              {h} Jam
                             </Button>
                           ))}
                         </div>
+                        <p className="text-[11px] text-muted-foreground">
+                          Pilih <strong>Aktif Terus</strong> jika ingin menutup soal secara manual
+                          lewat Daftar Soal.
+                        </p>
                       </div>
                     </div>
 
@@ -1665,7 +1638,7 @@ export function AdminPage({ isDark, onToggleTheme }: AdminPageProps) {
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="text-xs font-semibold flex items-center gap-1.5">
                           <CalendarClock className="size-4 text-primary" />
-                          Waktu Posting ke Discord
+                          Waktu Posting
                         </span>
                         <div className="inline-flex rounded-lg border border-border bg-card p-0.5">
                           <button
@@ -1694,7 +1667,7 @@ export function AdminPage({ isDark, onToggleTheme }: AdminPageProps) {
                                 : "text-muted-foreground hover:text-foreground",
                             )}
                           >
-                            Antrean Jadwal (WIB)
+                            Jadwalkan (WIB)
                           </button>
                         </div>
                       </div>
@@ -1752,67 +1725,60 @@ export function AdminPage({ isDark, onToggleTheme }: AdminPageProps) {
                       )}
                     </div>
 
-                    <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border pt-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-4">
                       <Button
                         type="button"
                         variant="outline"
-                        onClick={resetComposer}
+                        onClick={() => setDiscordPreviewOpen(true)}
                       >
-                        Reset Form
+                        <Eye className="size-4" />
+                        Lihat Preview Discord
                       </Button>
-                      <Button type="submit" size="lg" disabled={submitting}>
-                        {submitting ? (
-                          <Loader2 className="size-4 animate-spin" />
-                        ) : form.scheduleEnabled ? (
-                          <CalendarClock className="size-4" />
-                        ) : (
-                          <Send className="size-4" />
-                        )}
-                        {editingId !== null
-                          ? "Simpan Perubahan"
-                          : form.scheduleEnabled
-                            ? "Simpan ke Antrean Jadwal"
-                            : "Kirim Soal ke Discord"}
-                      </Button>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          onClick={resetComposer}
+                        >
+                          Reset
+                        </Button>
+                        <Button type="submit" size="lg" disabled={submitting}>
+                          {submitting ? (
+                            <Loader2 className="size-4 animate-spin" />
+                          ) : form.scheduleEnabled ? (
+                            <CalendarClock className="size-4" />
+                          ) : (
+                            <Send className="size-4" />
+                          )}
+                          {editingId !== null
+                            ? "Simpan Perubahan"
+                            : form.scheduleEnabled
+                              ? "Simpan Jadwal"
+                              : "Kirim ke Discord"}
+                        </Button>
+                      </div>
                     </div>
                   </CardContent>
                 </Card>
               </form>
+            </div>
+          </TabsContent>
 
-              {/* Right Column: Sticky Live Preview + Batch JSON */}
-              <div className="space-y-5 lg:col-span-5 lg:sticky lg:top-[76px]">
-                <Card>
-                  <CardHeader>
-                    <CardTitle>Live Preview</CardTitle>
-                    <CardDescription>
-                      Periksa tampilan pesan Discord, balasan pembahasan, dan
-                      halaman web siswa sebelum dikirim.
-                    </CardDescription>
-                  </CardHeader>
-                  <CardContent>
-                    <DiscordPreview state={form} />
-                  </CardContent>
-                </Card>
-
-                <Card>
-                  <CardHeader className="pb-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <CardTitle className="flex items-center gap-2 text-sm">
-                        <FileSpreadsheet className="size-4" />
-                        Import Batch (JSON / CSV) & Jadwal Rutin
-                      </CardTitle>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => setShowBatchJson((v) => !v)}
-                      >
-                        {showBatchJson ? "Tutup" : "Buka"}
-                      </Button>
-                    </div>
-                  </CardHeader>
-                  {showBatchJson && (
-                    <CardContent className="space-y-3.5">
+          {/* TAB 2: IMPORT & JADWAL HARIAN */}
+          <TabsContent value="import">
+            <div>
+              <Card>
+                <CardHeader>
+                  <CardTitle className="flex items-center gap-2">
+                    <FileSpreadsheet className="size-5 text-primary" />
+                    Import Banyak Soal & Jadwal Harian
+                  </CardTitle>
+                  <CardDescription>
+                    Unggah file dari Excel / Google Sheets (.csv) atau JSON, lalu kirim sekaligus
+                    atau jadwalkan rilis harian secara otomatis.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-4">
                       {/* Format Switcher + Template Controls */}
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="inline-flex rounded-lg border border-border bg-muted/60 p-0.5">
@@ -2174,7 +2140,7 @@ export function AdminPage({ isDark, onToggleTheme }: AdminPageProps) {
                                   max={720}
                                   value={batchDurationHours}
                                   onChange={(e) => setBatchDurationHours(e.target.value)}
-                                  placeholder="Contoh: 24"
+                                  placeholder="Kosong = aktif terus (misal: 24)"
                                 />
                               </div>
                             </div>
@@ -2236,10 +2202,8 @@ export function AdminPage({ isDark, onToggleTheme }: AdminPageProps) {
                           : `Kirim Batch ${batchFormat.toUpperCase()} Sekarang`}
                       </Button>
                     </CardContent>
-                  )}
                 </Card>
               </div>
-            </div>
           </TabsContent>
 
           {/* TAB 2: QUESTIONS LIST */}
@@ -2290,7 +2254,7 @@ export function AdminPage({ isDark, onToggleTheme }: AdminPageProps) {
                       name="questions_search"
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
-                      placeholder="Cari pertanyaan, ID, atau slug..."
+                      placeholder="Cari pertanyaan atau nomor soal..."
                       aria-label="Cari soal"
                       className="pl-9"
                     />
@@ -2363,8 +2327,8 @@ export function AdminPage({ isDark, onToggleTheme }: AdminPageProps) {
                     <KeyRound className="mx-auto size-8 text-muted-foreground" />
                     <p className="text-sm font-medium">Belum terhubung</p>
                     <p className="text-xs text-muted-foreground max-w-sm mx-auto">
-                      Masukkan ADMIN_SECRET di kanan atas lalu klik Hubungkan
-                      untuk menampilkan soal.
+                      Masukkan Kata Sandi Admin di kanan atas lalu klik Hubungkan
+                      untuk melihat daftar soal.
                     </p>
                   </div>
                 ) : filteredQuestions.length === 0 ? (
@@ -2473,7 +2437,7 @@ export function AdminPage({ isDark, onToggleTheme }: AdminPageProps) {
                               className="inline-flex items-center gap-1.5 text-xs font-medium text-primary hover:underline"
                             >
                               <ExternalLink className="size-3.5" />
-                              Buka Pembahasan (/q/{q.slug})
+                              Buka Halaman Pembahasan
                             </a>
 
                             <div className="flex flex-wrap items-center gap-1.5">
@@ -2796,6 +2760,25 @@ export function AdminPage({ isDark, onToggleTheme }: AdminPageProps) {
               </TableBody>
             </Table>
           )}
+        </DialogContent>
+      </Dialog>
+
+      {/* Discord Live Preview Dialog */}
+      <Dialog open={discordPreviewOpen} onOpenChange={setDiscordPreviewOpen}>
+        <DialogContent className="max-w-3xl">
+          <DialogHeader>
+            <DialogTitle>Simulasi Tampilan Discord & Halaman Web</DialogTitle>
+            <DialogDescription>
+              Pratinjau penuh Embed Discord, balasan pembahasan pribadi, dan halaman baca siswa
+              sebelum soal dikirim.
+            </DialogDescription>
+          </DialogHeader>
+          <DiscordPreview
+            state={{
+              ...form,
+              category: buildCategoryValue(form.categoryPreset, form.categoryDetail),
+            }}
+          />
         </DialogContent>
       </Dialog>
 

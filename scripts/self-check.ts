@@ -89,7 +89,12 @@ assert.equal(
 
 const tableFormatted = toDiscordPlainText("| X | Y |\n| --- | --- |\n| 10 | 20 |");
 assert.ok(tableFormatted.includes("X  | Y"));
+assert.ok(tableFormatted.includes("---+---"));
 assert.ok(tableFormatted.includes("10 | 20"));
+
+const plainTableFormatted = toDiscordPlainText("| 2 | 4 |\n| 3 | 9 |");
+assert.ok(plainTableFormatted.includes("2 | 4\n3 | 9"));
+assert.ok(!plainTableFormatted.includes("---+---"));
 
 const embedsWithImg = buildQuestionEmbeds(sampleQuestion, stats, "https://quiz.example.workers.dev");
 assert.equal(embedsWithImg.length, 2);

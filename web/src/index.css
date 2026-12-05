@@ -208,3 +208,77 @@
   overflow-y: hidden;
   padding: 0.2rem 0;
 }
+
+/* Word-style WYSIWYG editor surface */
+.word-editor-surface .ProseMirror {
+  outline: none;
+  min-height: inherit;
+  line-height: 1.65;
+  font-size: 0.925rem;
+}
+
+.word-editor-surface .ProseMirror p {
+  margin: 0.35em 0;
+}
+
+.word-editor-surface .ProseMirror p:first-child {
+  margin-top: 0;
+}
+
+.word-editor-surface .ProseMirror ul {
+  list-style-type: disc;
+  padding-left: 1.4rem;
+  margin: 0.45em 0;
+}
+
+.word-editor-surface .ProseMirror ol {
+  list-style-type: decimal;
+  padding-left: 1.4rem;
+  margin: 0.45em 0;
+}
+
+.word-editor-surface .ProseMirror blockquote {
+  margin: 0.65rem 0;
+  padding: 0.55rem 0.9rem;
+  background: var(--muted);
+  border-left: 3px solid var(--primary);
+  border-radius: 0 var(--radius-md) var(--radius-md) 0;
+}
+
+.word-editor-surface .ProseMirror table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.65rem 0;
+  font-size: 0.875rem;
+  border: 1px solid var(--border);
+}
+
+.word-editor-surface .ProseMirror th,
+.word-editor-surface .ProseMirror td {
+  border: 1px solid var(--border);
+  padding: 0.45rem 0.65rem;
+  min-width: 72px;
+  vertical-align: top;
+}
+
+.word-editor-surface .ProseMirror th {
+  background: var(--muted);
+  font-weight: 600;
+}
+
+.word-editor-surface .ProseMirror td.selectedCell,
+.word-editor-surface .ProseMirror th.selectedCell {
+  background: color-mix(in oklab, var(--primary) 12%, transparent);
+}
+
+.word-editor-surface .ProseMirror p.is-editor-empty:first-child::before {
+  content: attr(data-placeholder);
+  float: left;
+  color: #94a3b8;
+  pointer-events: none;
+  height: 0;
+}
+
+.dark .word-editor-surface .ProseMirror p.is-editor-empty:first-child::before {
+  color: #64748b;
+}
