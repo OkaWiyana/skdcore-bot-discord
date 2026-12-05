@@ -247,6 +247,36 @@ function formatStepBlocksForDiscord(text: string): string {
 }
 
 function formatMarkdownTablesForDiscord(text: string): string {
+  const isSep = (line: string) => /^\|[\s:|-]+\|$/.test(line.trim());
+  const isPipeRow = (line: string) => {
+    const t = line.trim();
+    return t.startsWith("|") && t.endsWith("|") && t.length >= 3 && !isSep(t);
+  };
+  const splitCells = (line: string) =>
+    line.trim().slice(1, -1).split("|").map((c) => c.trim());
+
+  const formatRows = (tableLines: string[], withHeaderDivider: boolean) => {
+    const rows = tableLines.map(splitCells);
+    const colCount = rows.reduce((m, r) => Math.max(m, r.length), 0);
+    const widths = Array.from({ length: colCount }, (_, col) =>
+      rows.reduce((m, r) => Math.max(m, (r[col] ?? "").length), 0)
+    );
+
+    const formatted = rows.map((r, rowIdx) => {
+      const lineStr = Array.from({ length: colCount }, (_, col) => {
+        const val = r[col] ?? "";
+        return val + " ".repeat(Math.max(0, widths[col] - val.length));
+      }).join(" | ");
+      if (withHeaderDivider && rowIdx === 0) {
+        const sep = widths.map((w) => "-".repeat(Math.max(1, w))).join("-+-");
+        return `${lineStr}\n${sep}`;
+      }
+      return lineStr;
+    });
+
+    return "```\n" + formatted.join("\n") + "\n```";
+  };
+
   const lines = text.split(/\r?\n/);
   const out: string[] = [];
   let i = 0;
@@ -257,10 +287,9 @@ function formatMarkdownTablesForDiscord(text: string): string {
       line.startsWith("|") &&
       line.endsWith("|") &&
       i + 1 < lines.length &&
-      /^\|[\s:|-]+\|$/.test(lines[i + 1].trim())
+      isSep(lines[i + 1])
     ) {
-      const tableLines: string[] = [];
-      tableLines.push(line);
+      const tableLines: string[] = [line];
       i += 2;
       while (i < lines.length) {
         const row = lines[i].trim();
@@ -268,31 +297,22 @@ function formatMarkdownTablesForDiscord(text: string): string {
         tableLines.push(row);
         i++;
       }
+      out.push(formatRows(tableLines, true));
+      continue;
+    }
 
-      const rows = tableLines.map((r) =>
-        r
-          .slice(1, -1)
-          .split("|")
-          .map((c) => c.trim())
-      );
-      const colCount = rows.reduce((m, r) => Math.max(m, r.length), 0);
-      const widths = Array.from({ length: colCount }, (_, col) =>
-        rows.reduce((m, r) => Math.max(m, (r[col] ?? "").length), 0)
-      );
-
-      const formatted = rows.map((r, rowIdx) => {
-        const lineStr = Array.from({ length: colCount }, (_, col) => {
-          const val = r[col] ?? "";
-          return val + " ".repeat(Math.max(0, widths[col] - val.length));
-        }).join(" | ");
-        if (rowIdx === 0) {
-          const sep = widths.map((w) => "-".repeat(Math.max(1, w))).join("-+-");
-          return `${lineStr}\n${sep}`;
-        }
-        return lineStr;
-      });
-
-      out.push("```\n" + formatted.join("\n") + "\n```");
+    if (
+      isPipeRow(line) &&
+      ((i + 1 < lines.length && isPipeRow(lines[i + 1])) ||
+        splitCells(line).length >= 2)
+    ) {
+      const tableLines: string[] = [line];
+      i += 1;
+      while (i < lines.length && isPipeRow(lines[i])) {
+        tableLines.push(lines[i].trim());
+        i++;
+      }
+      out.push(formatRows(tableLines, false));
       continue;
     }
 

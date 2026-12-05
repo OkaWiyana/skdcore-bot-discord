@@ -20,6 +20,11 @@ CREATE TABLE IF NOT EXISTS questions (
   explanation_image_url TEXT,
   is_closed INTEGER NOT NULL DEFAULT 0 CHECK (is_closed IN (0, 1)),
   closes_at TEXT,
+  publish_at TEXT,
+  published_at TEXT,
+  duration_hours INTEGER,
+  mention_target TEXT NOT NULL DEFAULT 'none',
+  mention_role_id TEXT,
   public_origin TEXT,
   channel_id TEXT,
   message_id TEXT,
@@ -44,6 +49,7 @@ CREATE INDEX IF NOT EXISTS idx_votes_user_id ON votes(user_id);
 CREATE INDEX IF NOT EXISTS idx_votes_created_at ON votes(created_at);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_questions_slug ON questions(slug);
 CREATE INDEX IF NOT EXISTS idx_questions_open_close ON questions(is_closed, closes_at);
+CREATE INDEX IF NOT EXISTS idx_questions_scheduled_queue ON questions(published_at, publish_at);
 
 CREATE TABLE IF NOT EXISTS media (
   id TEXT PRIMARY KEY,

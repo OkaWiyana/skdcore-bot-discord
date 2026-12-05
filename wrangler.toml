@@ -10,6 +10,12 @@ database_id = "8db491e4-f30a-490b-a5e0-220bf4da4b77"
 [triggers]
 crons = ["*/5 * * * *"]
 
+[assets]
+directory = "./dist/client"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+run_worker_first = ["/api/*", "/interactions", "/media/*"]
+
 # Set secrets via `wrangler secret put <NAME>` (or in .dev.vars for local dev):
 # - DISCORD_PUBLIC_KEY
 # - DISCORD_BOT_TOKEN

@@ -1,0 +1,284 @@
+@import "tailwindcss";
+@import "katex/dist/katex.min.css";
+
+@custom-variant dark (&:is(.dark *));
+
+:root {
+  --background: #f8fafc;
+  --foreground: #0f172a;
+  --card: #ffffff;
+  --card-foreground: #0f172a;
+  --popover: #ffffff;
+  --popover-foreground: #0f172a;
+  --primary: #1d4ed8;
+  --primary-foreground: #ffffff;
+  --secondary: #f1f5f9;
+  --secondary-foreground: #0f172a;
+  --muted: #f1f5f9;
+  --muted-foreground: #475569;
+  --accent: #eff6ff;
+  --accent-foreground: #1e40af;
+  --destructive: #b91c1c;
+  --destructive-foreground: #ffffff;
+  --border: #e2e8f0;
+  --input: #cbd5e1;
+  --ring: #1d4ed8;
+  --radius: 0.625rem;
+}
+
+.dark {
+  --background: #0b1120;
+  --foreground: #f1f5f9;
+  --card: #131c31;
+  --card-foreground: #f1f5f9;
+  --popover: #131c31;
+  --popover-foreground: #f1f5f9;
+  --primary: #2563eb;
+  --primary-foreground: #ffffff;
+  --secondary: #1b2742;
+  --secondary-foreground: #f1f5f9;
+  --muted: #1b2742;
+  --muted-foreground: #94a3b8;
+  --accent: #172554;
+  --accent-foreground: #93c5fd;
+  --destructive: #dc2626;
+  --destructive-foreground: #ffffff;
+  --border: #263554;
+  --input: #334155;
+  --ring: #60a5fa;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, monospace;
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+  body {
+    @apply bg-background text-foreground font-sans antialiased;
+  }
+}
+
+.rich-prose h3,
+.rich-prose h4 {
+  margin: 1em 0 0.45em;
+  font-size: 1rem;
+  font-weight: 700;
+}
+
+.rich-prose p {
+  margin: 0.45em 0;
+  line-height: 1.65;
+}
+
+.rich-prose p:first-child {
+  margin-top: 0;
+}
+
+.rich-prose p:last-child {
+  margin-bottom: 0;
+}
+
+.rich-prose ul,
+.rich-prose ol {
+  margin: 0.5em 0;
+  padding-left: 1.35em;
+}
+
+.rich-prose li {
+  margin: 0.25em 0;
+}
+
+.rich-prose code {
+  font-family: var(--font-mono);
+  font-size: 0.88em;
+  background: var(--muted);
+  padding: 0.12em 0.4em;
+  border-radius: 4px;
+}
+
+.rich-prose blockquote {
+  margin: 0.9rem 0;
+  padding: 0.75rem 1rem;
+  background: var(--muted);
+  border-left: 3px solid var(--primary);
+  border-radius: 0 var(--radius-md) var(--radius-md) 0;
+}
+
+.rich-prose .math-steps {
+  margin: 0.75rem 0;
+  padding: 0.85rem 1rem;
+  background: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  font-family: var(--font-mono);
+  font-size: 0.9rem;
+  overflow-x: auto;
+  display: grid;
+  gap: 0.35rem;
+}
+
+.rich-prose .step-row {
+  display: grid;
+  grid-template-columns: minmax(2rem, auto) auto minmax(0, 1fr);
+  column-gap: 0.65rem;
+  align-items: baseline;
+  white-space: nowrap;
+}
+
+.rich-prose .step-lhs {
+  text-align: right;
+  font-weight: 600;
+}
+
+.rich-prose .step-eq {
+  text-align: center;
+  font-weight: 700;
+  color: var(--muted-foreground);
+}
+
+.rich-prose .step-rhs {
+  text-align: left;
+}
+
+.rich-prose .table-scroll {
+  margin: 0.85rem 0;
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+
+.rich-prose table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.88rem;
+}
+
+.rich-prose th,
+.rich-prose td {
+  padding: 0.5rem 0.75rem;
+  border-bottom: 1px solid var(--border);
+  border-right: 1px solid var(--border);
+  text-align: left;
+}
+
+.rich-prose th:last-child,
+.rich-prose td:last-child {
+  border-right: none;
+}
+
+.rich-prose tr:last-child td {
+  border-bottom: none;
+}
+
+.rich-prose th {
+  background: var(--muted);
+  font-weight: 700;
+}
+
+.rich-prose .katex-display {
+  margin: 0.85rem 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 0.2rem 0;
+}
+
+/* Word-style WYSIWYG editor surface */
+.word-editor-surface .ProseMirror {
+  outline: none;
+  min-height: inherit;
+  line-height: 1.65;
+  font-size: 0.925rem;
+}
+
+.word-editor-surface .ProseMirror p {
+  margin: 0.35em 0;
+}
+
+.word-editor-surface .ProseMirror p:first-child {
+  margin-top: 0;
+}
+
+.word-editor-surface .ProseMirror ul {
+  list-style-type: disc;
+  padding-left: 1.4rem;
+  margin: 0.45em 0;
+}
+
+.word-editor-surface .ProseMirror ol {
+  list-style-type: decimal;
+  padding-left: 1.4rem;
+  margin: 0.45em 0;
+}
+
+.word-editor-surface .ProseMirror blockquote {
+  margin: 0.65rem 0;
+  padding: 0.55rem 0.9rem;
+  background: var(--muted);
+  border-left: 3px solid var(--primary);
+  border-radius: 0 var(--radius-md) var(--radius-md) 0;
+}
+
+.word-editor-surface .ProseMirror table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.65rem 0;
+  font-size: 0.875rem;
+  border: 1px solid var(--border);
+}
+
+.word-editor-surface .ProseMirror th,
+.word-editor-surface .ProseMirror td {
+  border: 1px solid var(--border);
+  padding: 0.45rem 0.65rem;
+  min-width: 72px;
+  vertical-align: top;
+}
+
+.word-editor-surface .ProseMirror th {
+  background: var(--muted);
+  font-weight: 600;
+}
+
+.word-editor-surface .ProseMirror td.selectedCell,
+.word-editor-surface .ProseMirror th.selectedCell {
+  background: color-mix(in oklab, var(--primary) 12%, transparent);
+}
+
+.word-editor-surface .ProseMirror p.is-editor-empty:first-child::before {
+  content: attr(data-placeholder);
+  float: left;
+  color: #94a3b8;
+  pointer-events: none;
+  height: 0;
+}
+
+.dark .word-editor-surface .ProseMirror p.is-editor-empty:first-child::before {
+  color: #64748b;
+}

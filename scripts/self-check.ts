@@ -37,6 +37,11 @@ const sampleQuestion: QuestionRow = {
   explanation_image_url: null,
   is_closed: 0,
   closes_at: "2026-12-03 10:00:00",
+  publish_at: null,
+  published_at: "2026-11-27 10:00:00",
+  duration_hours: 24,
+  mention_target: "none",
+  mention_role_id: null,
   public_origin: "https://quiz.example.workers.dev",
   channel_id: "111",
   message_id: "222",
@@ -84,7 +89,12 @@ assert.equal(
 
 const tableFormatted = toDiscordPlainText("| X | Y |\n| --- | --- |\n| 10 | 20 |");
 assert.ok(tableFormatted.includes("X  | Y"));
+assert.ok(tableFormatted.includes("---+---"));
 assert.ok(tableFormatted.includes("10 | 20"));
+
+const plainTableFormatted = toDiscordPlainText("| 2 | 4 |\n| 3 | 9 |");
+assert.ok(plainTableFormatted.includes("2 | 4\n3 | 9"));
+assert.ok(!plainTableFormatted.includes("---+---"));
 
 const embedsWithImg = buildQuestionEmbeds(sampleQuestion, stats, "https://quiz.example.workers.dev");
 assert.equal(embedsWithImg.length, 2);
