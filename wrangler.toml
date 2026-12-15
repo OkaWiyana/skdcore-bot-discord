@@ -21,3 +21,4 @@ run_worker_first = ["/api/*", "/interactions", "/media/*"]
 # - DISCORD_BOT_TOKEN
 # - DISCORD_CHANNEL_ID
 # - ADMIN_SECRET
+# - SKDCORE_SYNC_SECRET (token yang sama dengan BOT_SYNC_SECRET di Vercel skdcore)

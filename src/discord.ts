@@ -21,8 +21,36 @@ const SUPERSCRIPT_MAP: Record<string, string> = {
   "8": "⁸",
   "9": "⁹",
   n: "ⁿ",
+  i: "ⁱ",
   "-": "⁻",
   "+": "⁺",
+  "=": "⁼",
+  "(": "⁽",
+  ")": "⁾",
+};
+
+const SUBSCRIPT_MAP: Record<string, string> = {
+  "0": "₀",
+  "1": "₁",
+  "2": "₂",
+  "3": "₃",
+  "4": "₄",
+  "5": "₅",
+  "6": "₆",
+  "7": "₇",
+  "8": "₈",
+  "9": "₉",
+  a: "ₐ",
+  e: "ₑ",
+  o: "ₒ",
+  x: "ₓ",
+  n: "ₙ",
+  i: "ᵢ",
+  "-": "₋",
+  "+": "₊",
+  "=": "₌",
+  "(": "₍",
+  ")": "₎",
 };
 
 export const SLASH_COMMANDS_DEFINITION = [
@@ -198,52 +226,119 @@ export function getAvailableOptions(
   return options;
 }
 
-function toUnicodeSuperscripts(text: string): string {
-  return text.replace(/\^(-?[0-9n+]+)/g, (_, exp: string) =>
-    exp
-      .split("")
-      .map((ch) => SUPERSCRIPT_MAP[ch] ?? ch)
-      .join("")
+function mapUnicodeChars(raw: string, map: Record<string, string>): string | null {
+  let out = "";
+  for (const ch of raw) {
+    const mapped = map[ch];
+    if (!mapped) return null;
+    out += mapped;
+  }
+  return out;
+}
+
+function toUnicodeSuperscriptsAndSubscripts(text: string): string {
+  // Handle x^{...}, x^(...), x^2
+  let res = text.replace(
+    /([A-Za-z0-9)\]\u0370-\u03FF⁰¹²³⁴⁵⁶⁷⁸⁹]+)\s*\^\s*(\{[^}]+\}|\([^)]+\)|-?[A-Za-z0-9]+)/g,
+    (_m, base: string, rawExp: string) => {
+      const clean = rawExp.replace(/^[\{\(]|[\}\)]$/g, "").trim();
+      const mapped = mapUnicodeChars(clean, SUPERSCRIPT_MAP);
+      if (mapped) return `${base}${mapped}`;
+      return `${base}^(${clean})`;
+    }
   );
+
+  // Handle x_{...}, x_(...), x_1, H_2O (skip URLs/markdown tokens)
+  res = res.replace(
+    /(?<![A-Za-z0-9_/:])([A-Za-z0-9)\u0370-\u03FF]+)_(\{[^}]+\}|\([^)]+\)|[0-9]{1,3}|[a-z])/g,
+    (_m, base: string, rawSub: string) => {
+      const clean = rawSub.replace(/^[\{\(]|[\}\)]$/g, "").trim();
+      const mapped = mapUnicodeChars(clean, SUBSCRIPT_MAP);
+      if (mapped) return `${base}${mapped}`;
+      return `${base}_${clean}`;
+    }
+  );
+
+  return res;
+}
+
+function splitAlignStepLine(line: string): { left: string; right: string } {
+  const pipeIdx = line.indexOf("|");
+  if (pipeIdx !== -1) {
+    return {
+      left: line.slice(0, pipeIdx).trim(),
+      right: line.slice(pipeIdx + 1).trim(),
+    };
+  }
+  const eqMatch = line.match(/^([^=≈≤≥:]*?)\s*([=≈≤≥:].*)$/);
+  if (eqMatch) {
+    return {
+      left: eqMatch[1].trim(),
+      right: eqMatch[2].trim(),
+    };
+  }
+  return { left: line, right: "" };
+}
+
+function formatAlignRowsAsCodeBlock(rows: Array<{ left: string; right: string }>): string {
+  if (rows.length === 0) return "";
+  const maxLeft = rows.reduce((m, r) => Math.max(m, r.left.length), 0);
+  const formattedLines = rows.map((r) => {
+    if (!r.right) return r.left;
+    const pad = " ".repeat(Math.max(0, maxLeft - r.left.length));
+    return `${r.left}${pad}${maxLeft > 0 ? " " : ""}${r.right}`;
+  });
+  return "```\n" + formattedLines.join("\n") + "\n```";
 }
 
 function formatStepBlocksForDiscord(text: string): string {
-  return text.replace(
-    /\[langkah\]\s*\r?\n([\s\S]*?)(?:\r?\n\s*\[\/langkah\]|(?=\r?\n\r?\n)|$)/gi,
+  // Support both inline [langkah]a = b[/langkah] and multiline [langkah]...[/langkah]
+  const withExplicitBlocks = text.replace(
+    /\[langkah\]([\s\S]*?)(?:\[\/langkah\]|(?=\r?\n\r?\n)|$)/gi,
     (_, block: string) => {
       const rawLines = block
         .split(/\r?\n/)
         .map((l) => l.trim())
         .filter(Boolean);
       if (rawLines.length === 0) return "";
-
-      const parsed = rawLines.map((line) => {
-        const pipeIdx = line.indexOf("|");
-        if (pipeIdx !== -1) {
-          return {
-            left: line.slice(0, pipeIdx).trim(),
-            right: line.slice(pipeIdx + 1).trim(),
-          };
-        }
-        const eqIdx = line.indexOf("=");
-        if (eqIdx !== -1) {
-          return {
-            left: line.slice(0, eqIdx).trim(),
-            right: line.slice(eqIdx).trim(),
-          };
-        }
-        return { left: line, right: "" };
-      });
-
-      const maxLeft = parsed.reduce((m, r) => Math.max(m, r.left.length), 0);
-      const formattedLines = parsed.map((r) => {
-        if (!r.right) return r.left;
-        const pad = " ".repeat(Math.max(0, maxLeft - r.left.length));
-        return `${r.left}${pad}${maxLeft > 0 ? " " : ""}${r.right}`;
-      });
-      return "```\n" + formattedLines.join("\n") + "\n```";
+      const parsed = rawLines.map(splitAlignStepLine);
+      return "\n" + formatAlignRowsAsCodeBlock(parsed) + "\n";
     }
   );
+
+  // Also detect standalone aligned lines like "Kecepatan awal | = 210 ÷ 3" outside code blocks
+  const lines = withExplicitBlocks.split(/\r?\n/);
+  const out: string[] = [];
+  let inCodeFence = false;
+  let i = 0;
+  while (i < lines.length) {
+    const trimmed = lines[i].trim();
+    if (trimmed.startsWith("```")) {
+      inCodeFence = !inCodeFence;
+      out.push(lines[i]);
+      i++;
+      continue;
+    }
+    if (!inCodeFence && trimmed.includes("|") && !trimmed.startsWith("|")) {
+      const alignRows: Array<{ left: string; right: string }> = [];
+      while (i < lines.length) {
+        const cur = lines[i].trim();
+        if (!cur || !cur.includes("|") || cur.startsWith("|") || cur.startsWith("```")) break;
+        const pipeIdx = cur.indexOf("|");
+        alignRows.push({
+          left: cur.slice(0, pipeIdx).trim(),
+          right: cur.slice(pipeIdx + 1).trim(),
+        });
+        i++;
+      }
+      out.push(formatAlignRowsAsCodeBlock(alignRows));
+      continue;
+    }
+    out.push(lines[i]);
+    i++;
+  }
+
+  return out.join("\n");
 }
 
 function formatMarkdownTablesForDiscord(text: string): string {
@@ -323,12 +418,70 @@ function formatMarkdownTablesForDiscord(text: string): string {
   return out.join("\n");
 }
 
+function formatFractionForDiscord(num: string, den: string): string {
+  const n = num.trim();
+  const d = den.trim();
+  const simple = /^[A-Za-z0-9]+$/;
+  return `${simple.test(n) ? n : `(${n})`}/${simple.test(d) ? d : `(${d})`}`;
+}
+
 export function toDiscordPlainText(text: string): string {
-  const withTables = formatMarkdownTablesForDiscord(text);
+  if (!text) return "";
+
+  // 1. Protect code blocks & inline formatting before transforming math symbols
+  let working = text
+    .replace(/<\/?strong>/gi, "**")
+    .replace(/<\/?em>/gi, "*")
+    .replace(/<\/?b>/gi, "**")
+    .replace(/<\/?i>/gi, "*")
+    .replace(/<\/?u>/gi, "__");
+
+  // 2. Format [rumus]...[/rumus] as a neat Discord quote callout
+  working = working.replace(/\[rumus\]([\s\S]*?)\[\/rumus\]/gi, (_m, inner: string) => {
+    const lines = inner
+      .trim()
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    if (lines.length === 0) return "";
+    if (lines.length === 1) return `\n> **Rumus:** ${lines[0]}\n`;
+    return `\n> **Rumus:**\n${lines.map((l) => `> ${l}`).join("\n")}\n`;
+  });
+
+  // 3. Tables & [langkah] blocks
+  const withTables = formatMarkdownTablesForDiscord(working);
   const withSteps = formatStepBlocksForDiscord(withTables);
-  const cleaned = withSteps
-    .replace(/<\/?u>/gi, "__")
-    .replace(/\\frac\{([^{}]+)\}\{([^{}]+)\}/g, "($1)/($2)")
+
+  // 4. Clean LaTeX, fractions, arrows, algebraic multiplication (without breaking *italic* or **bold**)
+  const mdTokens: string[] = [];
+  let cleaned = withSteps
+    .replace(/\*\*([^*\n]+?)\*\*/g, (m) => {
+      const idx = mdTokens.length;
+      mdTokens.push(m);
+      return `@@MD_${idx}@@`;
+    })
+    .replace(/(?<![0-9A-Za-z*])\*([^\s*](?:[^*\n]*?[^\s*])?)\*(?!\*)/g, (m) => {
+      const idx = mdTokens.length;
+      mdTokens.push(m);
+      return `@@MD_${idx}@@`;
+    });
+
+  cleaned = cleaned
+    .replace(/(?<=[0-9)])\s*\*\s*(?=[0-9a-zA-Z(])/g, " × ")
+    .replace(/(?<=\b[a-zA-Z]\b)\s*\*\s*(?=[0-9([]|\b[a-zA-Z]\b)/g, " × ")
+    .replace(/@@MD_(\d+)@@/g, (_m, i: string) => mdTokens[Number(i)] ?? "")
+    .replace(/(?:<==>|<=>|<->)/g, " ↔ ")
+    .replace(/(?:==>|=>)/g, " ⇒ ")
+    .replace(/(?:<--|<-)/g, " ← ")
+    .replace(/(?:-->|->)/g, " → ")
+    .replace(/[ \t]*([↔⇒←→])[ \t]*/g, " $1 ")
+    .replace(/^ ([↔⇒←→]) /gm, "$1 ")
+    .replace(/\\frac\{([^{}]+)\}\{([^{}]+)\}/g, (_m, a: string, b: string) =>
+      formatFractionForDiscord(a, b)
+    )
+    .replace(/frac\(([^,()]+),\s*([^()]+)\)/g, (_m, a: string, b: string) =>
+      formatFractionForDiscord(a, b)
+    )
     .replace(/\\sqrt\{([^{}]+)\}/g, "√($1)")
     .replace(/\\times/g, "×")
     .replace(/\\div/g, "÷")
@@ -342,9 +495,11 @@ export function toDiscordPlainText(text: string): string {
     .replace(/\\rightarrow/g, "→")
     .replace(/\\Rightarrow/g, "⇒")
     .replace(/\$\$([\s\S]*?)\$\$/g, "$1")
-    .replace(/\$([^$\n]+)\$/g, "$1");
+    .replace(/\$([^$\n]+)\$/g, "$1")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
 
-  return toUnicodeSuperscripts(cleaned);
+  return toUnicodeSuperscriptsAndSubscripts(cleaned);
 }
 
 export function buildQuestionEmbeds(

@@ -25,16 +25,36 @@ function renderKatex(tex: string, displayMode: boolean): string {
 }
 
 function renderInlineFormatting(raw: string): string {
+  const normalizedTags = raw
+    .replace(/<\/?(?:strong|b)>/gi, "**")
+    .replace(/<\/?(?:em|i)>/gi, "*");
+
   const mathTokens: string[] = [];
-  let text = raw.replace(/\$\$([\s\S]+?)\$\$|\$([^$\n]+?)\$/g, (_match, blockTex, inlineTex) => {
-    const idx = mathTokens.length;
-    if (typeof blockTex === "string") {
-      mathTokens.push(`<span class="block my-2 overflow-x-auto">${renderKatex(blockTex, true)}</span>`);
-    } else {
-      mathTokens.push(renderKatex(String(inlineTex ?? ""), false));
-    }
-    return `@@MATH_${idx}@@`;
-  });
+  let text = normalizedTags.replace(
+    /\$\$([\s\S]+?)\$\$|\$([^$\n]+?)\$/g,
+    (_match, blockTex, inlineTex) => {
+      const idx = mathTokens.length;
+      if (typeof blockTex === "string") {
+        mathTokens.push(`<span class="block my-2 overflow-x-auto">${renderKatex(blockTex, true)}</span>`);
+      } else {
+        mathTokens.push(renderKatex(String(inlineTex ?? ""), false));
+      }
+      return `@@MATH_${idx}@@`;
+    },
+  );
+
+  // Also support bare \frac{A}{B} and frac(A, B) outside $...$ (as used in skdcore)
+  text = text
+    .replace(/\\frac\{([^{}]+)\}\{([^{}]+)\}/g, (_m, num: string, den: string) => {
+      const idx = mathTokens.length;
+      mathTokens.push(renderKatex(`\\frac{${num}}{${den}}`, false));
+      return `@@MATH_${idx}@@`;
+    })
+    .replace(/frac\(([^,()]+),\s*([^()]+)\)/g, (_m, num: string, den: string) => {
+      const idx = mathTokens.length;
+      mathTokens.push(renderKatex(`\\frac{${num.trim()}}{${den.trim()}}`, false));
+      return `@@MATH_${idx}@@`;
+    });
 
   const codeTokens: string[] = [];
   text = text.replace(/`([^`\n]+)`/g, (_m, code: string) => {
@@ -53,6 +73,26 @@ function renderInlineFormatting(raw: string): string {
     return `@@UNDER_${idx}@@`;
   });
 
+  // Normalize arrows and algebraic * before italic parsing so 2*x isn't treated as italic
+  const boldTokens: string[] = [];
+  text = text.replace(/\*\*([^*\n]+?)\*\*/g, (_m, inner: string) => {
+    const idx = boldTokens.length;
+    boldTokens.push(inner);
+    return `@@BOLD_${idx}@@`;
+  });
+
+  text = text
+    .replace(/(?<=[0-9)])\s*\*\s*(?=[0-9a-zA-Z(])/g, " × ")
+    .replace(/(?<=\b[a-zA-Z]\b)\s*\*\s*(?=[0-9([]|\b[a-zA-Z]\b)/g, " × ")
+    .replace(/(?:<==>|<=>|<->)/g, " ↔ ")
+    .replace(/(?:==>|=>)/g, " ⇒ ")
+    .replace(/(?:<--|<-)/g, " ← ")
+    .replace(/(?:-->|->)/g, " → ")
+    .replace(/[ \t]*([↔⇒←→])[ \t]*/g, " $1 ")
+    .replace(/^ ([↔⇒←→]) /gm, "$1 ");
+
+  text = text.replace(/@@BOLD_(\d+)@@/g, (_m, i: string) => `**${boldTokens[Number(i)] ?? ""}**`);
+
   let escaped = escapeHtml(text);
 
   // Markdown links [label](https://...)
@@ -66,14 +106,28 @@ function renderInlineFormatting(raw: string): string {
   escaped = escaped.replace(/\*\*([^*\n]+?)\*\*/g, "<strong>$1</strong>");
   escaped = escaped.replace(/\*([^*\n]+?)\*/g, "<em>$1</em>");
 
-  // Simple superscripts outside math mode: x^(2) or 10^5
+  // Superscripts outside math mode: x^{2n}, x^(2), or 10^5
   escaped = escaped.replace(
-    /([A-Za-z0-9)\]])\^\(([^()\n]+)\)/g,
+    /([A-Za-z0-9)\]\u0370-\u03FF]+)\^\{([^{}\n]+)\}/g,
     "$1<sup>$2</sup>",
   );
   escaped = escaped.replace(
-    /([A-Za-z0-9)\]])\^([A-Za-z0-9+-]+)/g,
+    /([A-Za-z0-9)\]\u0370-\u03FF]+)\^\(([^()\n]+)\)/g,
     "$1<sup>$2</sup>",
+  );
+  escaped = escaped.replace(
+    /([A-Za-z0-9)\]\u0370-\u03FF]+)\^([A-Za-z0-9+-]+)/g,
+    "$1<sup>$2</sup>",
+  );
+
+  // Subscripts outside math mode: x_{n-1}, x_1, H_2O
+  escaped = escaped.replace(
+    /(?<![A-Za-z0-9_/:])([A-Za-z0-9)\u0370-\u03FF]+)_\{([^{}\n]+)\}/g,
+    "$1<sub>$2</sub>",
+  );
+  escaped = escaped.replace(
+    /(?<![A-Za-z0-9_/:])([A-Za-z0-9)\u0370-\u03FF]+)_([0-9]{1,3}|[a-z])/g,
+    "$1<sub>$2</sub>",
   );
 
   escaped = escaped.replace(/@@UNDER_(\d+)@@/g, (_m, i: string) => underlineTokens[Number(i)] ?? "");
@@ -92,13 +146,28 @@ function renderStepsBlock(inner: string): string {
   if (lines.length === 0) return "";
 
   const rows = lines.map((line) => {
-    const eqIndex = line.indexOf("=");
-    if (eqIndex > -1) {
-      const lhs = line.slice(0, eqIndex).trim();
-      const rhs = line.slice(eqIndex + 1).trim();
+    const pipeIdx = line.indexOf("|");
+    if (pipeIdx > -1) {
+      const lhs = line.slice(0, pipeIdx).trim();
+      const rest = line.slice(pipeIdx + 1).trim();
+      const opMatch = /^([=≈≤≥:])\s*(.*)$/.exec(rest);
+      const eq = opMatch ? opMatch[1] : "";
+      const rhs = opMatch ? opMatch[2] : rest;
       return `<div class="step-row">
-        <div class="step-lhs">${renderInlineFormatting(lhs)}</div>
-        <div class="step-eq">=</div>
+        <div class="step-lhs">${lhs ? renderInlineFormatting(lhs) : ""}</div>
+        <div class="step-eq">${eq}</div>
+        <div class="step-rhs">${renderInlineFormatting(rhs)}</div>
+      </div>`;
+    }
+
+    const eqMatch = /^([^=≈≤≥:]*?)\s*([=≈≤≥:])\s*(.*)$/.exec(line);
+    if (eqMatch) {
+      const lhs = eqMatch[1].trim();
+      const eq = eqMatch[2];
+      const rhs = eqMatch[3].trim();
+      return `<div class="step-row">
+        <div class="step-lhs">${lhs ? renderInlineFormatting(lhs) : ""}</div>
+        <div class="step-eq">${eq}</div>
         <div class="step-rhs">${renderInlineFormatting(rhs)}</div>
       </div>`;
     }
@@ -136,11 +205,25 @@ function isHeaderlessTableStart(lines: string[], idx: number): boolean {
 export function renderRichTextToHtml(source: string): string {
   if (!source || !source.trim()) return "";
 
-  // Extract [langkah]...[/langkah] and $$...$$ multi-line blocks first
+  // Extract [langkah]...[/langkah], [rumus]...[/rumus], and $$...$$ multi-line blocks first
   const blockTokens: string[] = [];
   let text = source.replace(/\[langkah\]([\s\S]*?)\[\/langkah\]/gi, (_m, inner: string) => {
     const idx = blockTokens.length;
     blockTokens.push(renderStepsBlock(inner));
+    return `\n\n@@BLOCK_${idx}@@\n\n`;
+  });
+
+  text = text.replace(/\[rumus\]([\s\S]*?)\[\/rumus\]/gi, (_m, inner: string) => {
+    const idx = blockTokens.length;
+    const htmlLines = inner
+      .trim()
+      .split(/\r?\n/)
+      .map((l) => renderInlineFormatting(l.trim()))
+      .filter(Boolean)
+      .join("<br/>");
+    blockTokens.push(
+      `<div class="my-2 rounded-lg border border-blue-500/30 bg-blue-500/10 px-3 py-2 text-sm font-semibold text-foreground">${htmlLines}</div>`,
+    );
     return `\n\n@@BLOCK_${idx}@@\n\n`;
   });
 
@@ -186,6 +269,22 @@ export function renderRichTextToHtml(source: string): string {
             .join("")}</tbody>`
         : "";
       output.push(`<div class="table-scroll"><table>${headHtml}${bodyHtml}</table></div>`);
+      continue;
+    }
+
+    // Standalone aligned math lines e.g. "Kecepatan awal | = 210 ÷ 3"
+    if (trimmed.includes("|") && !trimmed.startsWith("|") && !isMarkdownTableSeparator(trimmed)) {
+      const stepLines: string[] = [];
+      while (
+        i < lines.length &&
+        lines[i].trim().includes("|") &&
+        !lines[i].trim().startsWith("|") &&
+        !isMarkdownTableSeparator(lines[i])
+      ) {
+        stepLines.push(lines[i].trim());
+        i += 1;
+      }
+      output.push(renderStepsBlock(stepLines.join("\n")));
       continue;
     }
 
