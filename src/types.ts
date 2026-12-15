@@ -9,6 +9,27 @@ export interface Env {
   DISCORD_APPLICATION_ID?: string;
   PUBLIC_URL?: string;
   ADMIN_SECRET: string;
+  SKDCORE_URL?: string;
+  SKDCORE_SYNC_SECRET?: string;
+  SYNC_TIMEZONE?: string;
+}
+
+export type SyncStrategy = "rotate" | "any";
+
+export interface SkdcoreSyncConfig {
+  enabled: boolean;
+  source_url: string;
+  timezone: string;
+  schedule_times: string[];
+  strategy: SyncStrategy;
+  duration_hours: number | null;
+  mention: MentionTarget;
+  mention_role_id: string | null;
+  synced_slots: string[];
+  last_sync_at: string | null;
+  last_sync_status: "idle" | "ok" | "empty" | "error";
+  last_sync_error: string | null;
+  last_synced_count: number;
 }
 
 export type OptionLetter = "A" | "B" | "C" | "D" | "E";

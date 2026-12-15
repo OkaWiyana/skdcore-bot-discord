@@ -107,8 +107,44 @@ export function formatDiscordPlain(text: string): string {
     "8": "⁸",
     "9": "⁹",
     n: "ⁿ",
+    i: "ⁱ",
     "-": "⁻",
     "+": "⁺",
+    "=": "⁼",
+    "(": "⁽",
+    ")": "⁾",
+  };
+  const subMap: Record<string, string> = {
+    "0": "₀",
+    "1": "₁",
+    "2": "₂",
+    "3": "₃",
+    "4": "₄",
+    "5": "₅",
+    "6": "₆",
+    "7": "₇",
+    "8": "₈",
+    "9": "₉",
+    a: "ₐ",
+    e: "ₑ",
+    o: "ₒ",
+    x: "ₓ",
+    n: "ₙ",
+    i: "ᵢ",
+    "-": "₋",
+    "+": "₊",
+    "=": "₌",
+    "(": "₍",
+    ")": "₎",
+  };
+
+  const mapChars = (raw: string, map: Record<string, string>) => {
+    let acc = "";
+    for (const ch of raw) {
+      if (!map[ch]) return null;
+      acc += map[ch];
+    }
+    return acc;
   };
 
   const isSep = (line: string) => /^\|[\s:|-]+\|$/.test(line.trim());
@@ -145,7 +181,29 @@ export function formatDiscordPlain(text: string): string {
       .join("\n");
   };
 
-  const rawLinesAll = String(text || "").split(/\r?\n/);
+  const formatFraction = (num: string, den: string) => {
+    const n = num.trim();
+    const d = den.trim();
+    const simple = /^[A-Za-z0-9]+$/;
+    return `${simple.test(n) ? n : `(${n})`}/${simple.test(d) ? d : `(${d})`}`;
+  };
+
+  const working = String(text || "")
+    .replace(/<\/?(?:strong|b)>/gi, "**")
+    .replace(/<\/?(?:em|i)>/gi, "*")
+    .replace(/<\/?u>/gi, "__")
+    .replace(/\[rumus\]([\s\S]*?)\[\/rumus\]/gi, (_m, inner: string) => {
+      const lines = inner
+        .trim()
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean);
+      if (lines.length === 0) return "";
+      if (lines.length === 1) return `\nRumus: ${lines[0]}\n`;
+      return `\nRumus:\n${lines.join("\n")}\n`;
+    });
+
+  const rawLinesAll = working.split(/\r?\n/);
   const tableOut: string[] = [];
   for (let i = 0; i < rawLinesAll.length; i++) {
     const tLine = rawLinesAll[i].trim();
@@ -182,11 +240,38 @@ export function formatDiscordPlain(text: string): string {
       tableOut.push(formatPipeRows(tblLines, false));
       continue;
     }
+    if (tLine.includes("|") && !tLine.startsWith("|")) {
+      const alignRows: Array<{ left: string; right: string }> = [];
+      const collectLine = (l: string) => {
+        const p = l.indexOf("|");
+        alignRows.push({ left: l.slice(0, p).trim(), right: l.slice(p + 1).trim() });
+      };
+      collectLine(tLine);
+      while (
+        i + 1 < rawLinesAll.length &&
+        rawLinesAll[i + 1].trim().includes("|") &&
+        !rawLinesAll[i + 1].trim().startsWith("|")
+      ) {
+        i++;
+        collectLine(rawLinesAll[i].trim());
+      }
+      const maxLeft = alignRows.reduce((m, r) => Math.max(m, r.left.length), 0);
+      tableOut.push(
+        alignRows
+          .map((r) =>
+            r.right
+              ? `${r.left}${" ".repeat(Math.max(0, maxLeft - r.left.length))}${maxLeft > 0 ? " " : ""}${r.right}`
+              : r.left,
+          )
+          .join("\n"),
+      );
+      continue;
+    }
     tableOut.push(rawLinesAll[i]);
   }
 
   let out = tableOut.join("\n").replace(
-    /\[langkah\]\s*\r?\n([\s\S]*?)(?:\r?\n\s*\[\/langkah\]|(?=\r?\n\r?\n)|$)/gi,
+    /\[langkah\]([\s\S]*?)(?:\[\/langkah\]|(?=\r?\n\r?\n)|$)/gi,
     (_, block: string) => {
       const rawLines = block
         .split(/\r?\n/)
@@ -201,11 +286,11 @@ export function formatDiscordPlain(text: string): string {
             right: line.slice(pipeIdx + 1).trim(),
           };
         }
-        const eqIdx = line.indexOf("=");
-        if (eqIdx !== -1) {
+        const eqMatch = line.match(/^([^=≈≤≥:]*?)\s*([=≈≤≥:].*)$/);
+        if (eqMatch) {
           return {
-            left: line.slice(0, eqIdx).trim(),
-            right: line.slice(eqIdx).trim(),
+            left: eqMatch[1].trim(),
+            right: eqMatch[2].trim(),
           };
         }
         return { left: line, right: "" };
@@ -230,8 +315,20 @@ export function formatDiscordPlain(text: string): string {
   );
 
   out = out
-    .replace(/<\/?u>/gi, "__")
-    .replace(/\\frac\{([^{}]+)\}\{([^{}]+)\}/g, "($1)/($2)")
+    .replace(/(?<=[0-9)])\s*\*\s*(?=[0-9a-zA-Z(])/g, " × ")
+    .replace(/(?<=\b[a-zA-Z]\b)\s*\*\s*(?=[0-9([]|\b[a-zA-Z]\b)/g, " × ")
+    .replace(/(?:<==>|<=>|<->)/g, " ↔ ")
+    .replace(/(?:==>|=>)/g, " ⇒ ")
+    .replace(/(?:<--|<-)/g, " ← ")
+    .replace(/(?:-->|->)/g, " → ")
+    .replace(/[ \t]*([↔⇒←→])[ \t]*/g, " $1 ")
+    .replace(/^ ([↔⇒←→]) /gm, "$1 ")
+    .replace(/\\frac\{([^{}]+)\}\{([^{}]+)\}/g, (_m, a: string, b: string) =>
+      formatFraction(a, b)
+    )
+    .replace(/frac\(([^,()]+),\s*([^()]+)\)/g, (_m, a: string, b: string) =>
+      formatFraction(a, b)
+    )
     .replace(/\\sqrt\{([^{}]+)\}/g, "√($1)")
     .replace(/\\times/g, "×")
     .replace(/\\div/g, "÷")
@@ -247,11 +344,22 @@ export function formatDiscordPlain(text: string): string {
     .replace(/\$\$([\s\S]*?)\$\$/g, "$1")
     .replace(/\$([^$\n]+)\$/g, "$1");
 
-  return out.replace(/\^(-?[0-9n+]+)/g, (_, exp: string) =>
-    exp
-      .split("")
-      .map((ch) => supMap[ch] ?? ch)
-      .join("")
+  out = out.replace(
+    /([A-Za-z0-9)\]\u0370-\u03FF⁰¹²³⁴⁵⁶⁷⁸⁹]+)\s*\^\s*(\{[^}]+\}|\([^)]+\)|-?[A-Za-z0-9]+)/g,
+    (_m, base: string, rawExp: string) => {
+      const clean = rawExp.replace(/^[\{\(]|[\}\)]$/g, "").trim();
+      const mapped = mapChars(clean, supMap);
+      return mapped ? `${base}${mapped}` : `${base}^(${clean})`;
+    },
+  );
+
+  return out.replace(
+    /(?<![A-Za-z0-9_/:])([A-Za-z0-9)\u0370-\u03FF]+)_(\{[^}]+\}|\([^)]+\)|[0-9]{1,3}|[a-z])/g,
+    (_m, base: string, rawSub: string) => {
+      const clean = rawSub.replace(/^[\{\(]|[\}\)]$/g, "").trim();
+      const mapped = mapChars(clean, subMap);
+      return mapped ? `${base}${mapped}` : `${base}_${clean}`;
+    },
   );
 }
 
@@ -320,41 +428,179 @@ export function updateTkpScoresWithSwap(
   return next;
 }
 
-export function wibDateTimeToIsoUtc(wibLocal: string): string | null {
-  const trimmed = wibLocal.trim();
-  if (!trimmed) return null;
-  const isoWithWib = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(trimmed)
-    ? `${trimmed}:00+07:00`
-    : trimmed;
-  const d = new Date(isoWithWib);
-  if (Number.isNaN(d.getTime())) return null;
-  return d.toISOString();
+export interface SkdcoreSyncConfigState {
+  enabled: boolean;
+  source_url: string;
+  timezone: string;
+  schedule_times: string[];
+  strategy: "rotate" | "any";
+  duration_hours: number | null;
+  mention: MentionTarget;
+  mention_role_id: string | null;
+  synced_slots: string[];
+  last_sync_at: string | null;
+  last_sync_status: "idle" | "ok" | "empty" | "error";
+  last_sync_error: string | null;
+  last_synced_count: number;
 }
 
-export function utcStringToWibInput(utcStr: string | null | undefined): string {
+export function getBrowserTimeZone(): string {
+  try {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    if (tz) {
+      new Intl.DateTimeFormat("en-US", { timeZone: tz });
+      return tz;
+    }
+  } catch {
+    // Fallback below
+  }
+  return "Asia/Makassar";
+}
+
+export function getTimeZoneShortLabel(timeZone: string, date: Date = new Date()): string {
+  const norm = timeZone.trim();
+  if (norm === "Asia/Jakarta" || norm === "Asia/Pontianak") return "WIB";
+  if (norm === "Asia/Makassar" || norm === "Asia/Ujung_Pandang") return "WITA";
+  if (norm === "Asia/Jayapura") return "WIT";
+
+  try {
+    const parts = new Intl.DateTimeFormat("id-ID", {
+      timeZone: norm,
+      timeZoneName: "short",
+    }).formatToParts(date);
+    return parts.find((p) => p.type === "timeZoneName")?.value || norm;
+  } catch {
+    return norm;
+  }
+}
+
+function getZonedWallClockMs(utcMs: number, timeZone: string): number {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(new Date(utcMs));
+  const num = (type: string) => Number(parts.find((p) => p.type === type)?.value ?? 0);
+  return Date.UTC(
+    num("year"),
+    num("month") - 1,
+    num("day"),
+    num("hour"),
+    num("minute"),
+    num("second"),
+  );
+}
+
+export function localDateTimeToIsoUtc(
+  localStr: string,
+  timeZone: string = getBrowserTimeZone(),
+): string | null {
+  const trimmed = localStr.trim();
+  if (!trimmed) return null;
+  const match = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?$/.exec(trimmed);
+  if (!match) {
+    const d = new Date(trimmed);
+    return Number.isNaN(d.getTime()) ? null : d.toISOString();
+  }
+  const [, y, m, d, hh, mm, ss] = match;
+  const targetWallMs = Date.UTC(
+    Number(y),
+    Number(m) - 1,
+    Number(d),
+    Number(hh),
+    Number(mm),
+    Number(ss ?? 0),
+  );
+  try {
+    const offset1 = getZonedWallClockMs(targetWallMs, timeZone) - targetWallMs;
+    const approxUtc = targetWallMs - offset1;
+    const offset2 = getZonedWallClockMs(approxUtc, timeZone) - approxUtc;
+    return new Date(targetWallMs - offset2).toISOString();
+  } catch {
+    return new Date(targetWallMs - 8 * 3600_000).toISOString();
+  }
+}
+
+export function utcStringToLocalInput(
+  utcStr: string | null | undefined,
+  timeZone: string = getBrowserTimeZone(),
+): string {
   if (!utcStr) return "";
   const iso = utcStr.includes("T") ? utcStr : `${utcStr.replace(" ", "T")}Z`;
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "";
-  const wibMs = d.getTime() + 7 * 3600_000;
-  return new Date(wibMs).toISOString().slice(0, 16);
+  try {
+    const parts = new Intl.DateTimeFormat("en-CA", {
+      timeZone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+    }).formatToParts(d);
+    const get = (t: string) => parts.find((p) => p.type === t)?.value ?? "00";
+    return `${get("year")}-${get("month")}-${get("day")}T${get("hour")}:${get("minute")}`;
+  } catch {
+    return d.toISOString().slice(0, 16);
+  }
 }
 
-export function formatUtcAsWib(utcStr: string | null | undefined): string {
+export function formatUtcInTimeZone(
+  utcStr: string | null | undefined,
+  timeZone: string = getBrowserTimeZone(),
+): string {
   if (!utcStr) return "";
   const iso = utcStr.includes("T") ? utcStr : `${utcStr.replace(" ", "T")}Z`;
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return utcStr;
-  return (
-    new Intl.DateTimeFormat("id-ID", {
-      timeZone: "Asia/Jakarta",
+  const label = getTimeZoneShortLabel(timeZone, d);
+  try {
+    const formatted = new Intl.DateTimeFormat("id-ID", {
+      timeZone,
       day: "2-digit",
       month: "short",
       hour: "2-digit",
       minute: "2-digit",
-      hour12: false,
-    }).format(d) + " WIB"
-  );
+      hourCycle: "h23",
+    }).format(d);
+    return `${formatted} ${label}`;
+  } catch {
+    return d.toISOString();
+  }
+}
+
+export function getTomorrowDateInTimeZone(
+  timeZone: string = getBrowserTimeZone(),
+): string {
+  const tomorrow = new Date(Date.now() + 86400_000);
+  try {
+    return new Intl.DateTimeFormat("en-CA", {
+      timeZone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(tomorrow);
+  } catch {
+    return tomorrow.toISOString().slice(0, 10);
+  }
+}
+
+export function wibDateTimeToIsoUtc(wibLocal: string): string | null {
+  return localDateTimeToIsoUtc(wibLocal, "Asia/Jakarta");
+}
+
+export function utcStringToWibInput(utcStr: string | null | undefined): string {
+  return utcStringToLocalInput(utcStr, "Asia/Jakarta");
+}
+
+export function formatUtcAsWib(utcStr: string | null | undefined): string {
+  return formatUtcInTimeZone(utcStr, "Asia/Jakarta");
 }
 
 export function getDefaultStaggeredTimes(perDayCount: number): string[] {
@@ -425,6 +671,7 @@ export interface BatchScheduleConfig {
   tkpPerDay: number;
   timesRaw: string;
   startDateYmd: string;
+  timeZone?: string;
   defaultMention?: MentionTarget;
   defaultMentionRoleId?: string;
   defaultDurationHours?: number | null;
@@ -466,11 +713,23 @@ export function detectSkdBucket(item: Record<string, unknown>): SkdBucket {
   return "OTHER";
 }
 
-function wibSlotToUtcIso(baseDateUtcMidnight: number, dayOffset: number, timeStr: string): string {
+function zonedSlotToUtcIso(
+  yr: number,
+  mo: number,
+  dy: number,
+  dayOffset: number,
+  timeStr: string,
+  timeZone: string,
+): string {
+  const shiftedDate = new Date(Date.UTC(yr, mo - 1, dy + dayOffset, 12, 0, 0));
+  const ymd = shiftedDate.toISOString().slice(0, 10);
   const [hh, mm] = timeStr.split(":").map((n) => Number(n));
-  const slotMsWibAsUtc =
-    baseDateUtcMidnight + dayOffset * 86400_000 + (hh || 7) * 3600_000 + (mm || 0) * 60_000;
-  return new Date(slotMsWibAsUtc - 7 * 3600_000).toISOString();
+  const hhStr = String(Number.isFinite(hh) ? hh : 7).padStart(2, "0");
+  const mmStr = String(Number.isFinite(mm) ? mm : 0).padStart(2, "0");
+  return (
+    localDateTimeToIsoUtc(`${ymd}T${hhStr}:${mmStr}`, timeZone) ??
+    shiftedDate.toISOString()
+  );
 }
 
 function applyBatchDefaults(
@@ -501,6 +760,7 @@ export function buildStaggeredBatchPlan<T extends Record<string, unknown>>(
       : Math.max(1, Math.min(20, Math.round(config.perDayCount)));
 
   const effectiveTimesWib = parseStaggeredTimesInput(config.timesRaw, dailyTarget);
+  const activeTimeZone = config.timeZone || getBrowserTimeZone();
   const [yr, mo, dy] = config.startDateYmd.split("-").map((n) => Number(n));
   if (!yr || !mo || !dy || items.length === 0) {
     return {
@@ -519,7 +779,6 @@ export function buildStaggeredBatchPlan<T extends Record<string, unknown>>(
     };
   }
 
-  const baseDateUtcMidnight = Date.UTC(yr, mo - 1, dy, 0, 0, 0);
   const alreadyScheduled: T[] = [];
   const toSchedule: T[] = [];
 
@@ -541,7 +800,7 @@ export function buildStaggeredBatchPlan<T extends Record<string, unknown>>(
       const dayOffset = Math.floor(i / dailyTarget);
       const slotStr = effectiveTimesWib[i % dailyTarget];
       totalDays = Math.max(totalDays, dayOffset + 1);
-      const isoUtc = wibSlotToUtcIso(baseDateUtcMidnight, dayOffset, slotStr);
+      const isoUtc = zonedSlotToUtcIso(yr, mo, dy, dayOffset, slotStr, activeTimeZone);
       scheduledItems.push(applyBatchDefaults(toSchedule[i], isoUtc, config) as T);
     }
   } else {
@@ -608,7 +867,7 @@ export function buildStaggeredBatchPlan<T extends Record<string, unknown>>(
 
       dayQueue.forEach((item, slotIdx) => {
         const slotStr = effectiveTimesWib[slotIdx % effectiveTimesWib.length];
-        const isoUtc = wibSlotToUtcIso(baseDateUtcMidnight, dayOffset, slotStr);
+        const isoUtc = zonedSlotToUtcIso(yr, mo, dy, dayOffset, slotStr, activeTimeZone);
         scheduledItems.push(applyBatchDefaults(item, isoUtc, config) as T);
       });
 
@@ -633,8 +892,8 @@ export function buildStaggeredBatchPlan<T extends Record<string, unknown>>(
       fullMixDays,
       fallbackSlotsCount,
       effectiveTimesWib,
-      firstRunWib: firstIso ? formatUtcAsWib(firstIso) : "",
-      lastRunWib: lastIso ? formatUtcAsWib(lastIso) : "",
+      firstRunWib: firstIso ? formatUtcInTimeZone(firstIso, activeTimeZone) : "",
+      lastRunWib: lastIso ? formatUtcInTimeZone(lastIso, activeTimeZone) : "",
     },
   };
 }

@@ -31,6 +31,8 @@ import {
   QuestionRow,
   QuestionType,
   QuestionWithStats,
+  SkdcoreSyncConfig,
+  SyncStrategy,
   VoteRow,
 } from "./types";
 
@@ -496,7 +498,8 @@ async function publishQueuedRow(
 async function createAndPublishQuestion(
   input: NormalizedQuestionPayload,
   env: Env,
-  origin: string
+  origin: string,
+  customSlug?: string
 ): Promise<{
   id: number;
   slug: string;
@@ -506,7 +509,7 @@ async function createAndPublishQuestion(
   message_id: string | null;
 }> {
   const db = getDb(env);
-  const slug = generateRandomSlug();
+  const slug = customSlug || generateRandomSlug();
   const isScheduled = Boolean(input.scheduled_at);
   const closesAt = isScheduled ? null : computeClosesAt(input.duration_hours);
 
@@ -941,8 +944,12 @@ async function handleLockQuestion(
   const isClosed = body.is_closed ? 1 : 0;
   const db = getDb(env);
   const updated = await db
-    .prepare("UPDATE questions SET is_closed = ? WHERE id = ? RETURNING *")
-    .bind(isClosed, questionId)
+    .prepare(
+      isClosed === 1
+        ? "UPDATE questions SET is_closed = 1 WHERE id = ? RETURNING *"
+        : "UPDATE questions SET is_closed = 0, closes_at = CASE WHEN closes_at IS NOT NULL AND closes_at <= datetime('now') THEN NULL ELSE closes_at END WHERE id = ? RETURNING *"
+    )
+    .bind(questionId)
     .first<QuestionRow>();
 
   if (!updated) {
@@ -1533,6 +1540,710 @@ async function processVerifiedInteraction(
   });
 }
 
+const SKDCORE_SYNC_SETTING_KEY = "skdcore_sync_v1";
+const ROTATION_CATEGORIES = ["TWK", "TIU", "TKP"] as const;
+
+interface SkdcoreFeedOption {
+  label?: string;
+  text?: string;
+  score?: number;
+  image_url?: string | null;
+}
+
+interface SkdcoreFeedQuestion {
+  id: string;
+  package_id?: string;
+  package_title?: string;
+  question_number?: number;
+  category?: string;
+  question_type?: string;
+  question_text?: string;
+  question?: string;
+  image_url?: string | null;
+  options?: SkdcoreFeedOption[];
+  correct_option?: string;
+  explanation?: string | null;
+  explanation_image_url?: string | null;
+}
+
+function isValidTimeZone(tz: string): boolean {
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: tz });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function getNowInTimeZone(tz: string): { ymd: string; hm: string } {
+  const safeTz = isValidTimeZone(tz) ? tz : "Asia/Makassar";
+  const now = new Date();
+  const ymd = new Intl.DateTimeFormat("en-CA", {
+    timeZone: safeTz,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(now);
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: safeTz,
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(now);
+  const hh = parts.find((p) => p.type === "hour")?.value ?? "00";
+  const mm = parts.find((p) => p.type === "minute")?.value ?? "00";
+  return { ymd, hm: `${hh}:${mm}` };
+}
+
+function normalizeScheduleTimes(raw: unknown): string[] {
+  const parts: string[] = Array.isArray(raw)
+    ? raw.map((v) => String(v))
+    : typeof raw === "string"
+    ? raw.split(/[,;\n]+/)
+    : [];
+
+  const unique = new Set<string>();
+  for (const part of parts) {
+    const m = /^(\d{1,2})[:.](\d{2})$/.exec(part.trim());
+    if (!m) continue;
+    const hh = Number(m[1]);
+    const mm = Number(m[2]);
+    if (hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59) {
+      unique.add(`${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`);
+    }
+  }
+  const sorted = Array.from(unique).sort();
+  return sorted.length > 0 ? sorted.slice(0, 10) : ["08:00", "08:10", "08:20"];
+}
+
+function normalizeSourceUrl(raw: string | undefined | null): string {
+  const candidate = (raw ?? "").trim() || "https://www.skdcore.web.id";
+  const parsed = new URL(candidate);
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    throw new Error("URL sumber SKDCORE harus diawali http:// atau https://.");
+  }
+  return parsed.origin + parsed.pathname.replace(/\/+$/, "");
+}
+
+async function ensureBotSettingsTable(db: D1Database): Promise<void> {
+  await db
+    .prepare(
+      `CREATE TABLE IF NOT EXISTS bot_settings (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL,
+        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+      )`
+    )
+    .run();
+}
+
+function getDefaultSkdcoreSyncConfig(env: Env): SkdcoreSyncConfig {
+  const envTz = env.SYNC_TIMEZONE?.trim() || "Asia/Makassar";
+  let sourceUrl = "https://www.skdcore.web.id";
+  try {
+    sourceUrl = normalizeSourceUrl(env.SKDCORE_URL);
+  } catch {
+    sourceUrl = "https://www.skdcore.web.id";
+  }
+
+  return {
+    enabled: false,
+    source_url: sourceUrl,
+    timezone: isValidTimeZone(envTz) ? envTz : "Asia/Makassar",
+    schedule_times: ["08:00", "08:10", "08:20"],
+    strategy: "rotate",
+    duration_hours: null,
+    mention: "none",
+    mention_role_id: null,
+    synced_slots: [],
+    last_sync_at: null,
+    last_sync_status: "idle",
+    last_sync_error: null,
+    last_synced_count: 0,
+  };
+}
+
+async function loadSkdcoreSyncConfig(
+  db: D1Database,
+  env: Env
+): Promise<SkdcoreSyncConfig> {
+  await ensureBotSettingsTable(db);
+  const defaults = getDefaultSkdcoreSyncConfig(env);
+  const row = await db
+    .prepare("SELECT value FROM bot_settings WHERE key = ?")
+    .bind(SKDCORE_SYNC_SETTING_KEY)
+    .first<{ value: string }>();
+
+  if (!row?.value) return defaults;
+  try {
+    const parsed = JSON.parse(row.value) as Partial<SkdcoreSyncConfig>;
+    return {
+      ...defaults,
+      ...parsed,
+      source_url: parsed.source_url
+        ? normalizeSourceUrl(parsed.source_url)
+        : defaults.source_url,
+      timezone:
+        parsed.timezone && isValidTimeZone(parsed.timezone)
+          ? parsed.timezone
+          : defaults.timezone,
+      schedule_times: normalizeScheduleTimes(parsed.schedule_times),
+      strategy: parsed.strategy === "any" ? "any" : "rotate",
+      synced_slots: Array.isArray(parsed.synced_slots)
+        ? parsed.synced_slots.slice(-60)
+        : [],
+    };
+  } catch {
+    return defaults;
+  }
+}
+
+async function saveSkdcoreSyncConfig(
+  db: D1Database,
+  config: SkdcoreSyncConfig
+): Promise<void> {
+  await ensureBotSettingsTable(db);
+  const trimmed: SkdcoreSyncConfig = {
+    ...config,
+    synced_slots: config.synced_slots.slice(-60),
+  };
+  await db
+    .prepare(
+      `INSERT INTO bot_settings (key, value, updated_at)
+       VALUES (?, ?, datetime('now'))
+       ON CONFLICT(key) DO UPDATE SET
+         value = excluded.value,
+         updated_at = datetime('now')`
+    )
+    .bind(SKDCORE_SYNC_SETTING_KEY, JSON.stringify(trimmed))
+    .run();
+}
+
+function convertSkdcoreFeedToPayload(
+  item: SkdcoreFeedQuestion,
+  config: SkdcoreSyncConfig
+): { slug: string; payload: NormalizedQuestionPayload } {
+  const idClean = String(item.id ?? "").trim();
+  if (!/^[a-z0-9_-]{4,56}$/i.test(idClean)) {
+    throw new Error(`ID soal skdcore tidak valid: "${idClean}"`);
+  }
+
+  const optMap = new Map<OptionLetter, SkdcoreFeedOption>();
+  for (const opt of item.options ?? []) {
+    const lbl = String(opt.label ?? "").trim().toUpperCase() as OptionLetter;
+    if (VALID_OPTIONS.includes(lbl)) {
+      optMap.set(lbl, opt);
+    }
+  }
+
+  const getOptText = (letter: OptionLetter): string | null => {
+    const raw = optMap.get(letter)?.text;
+    if (typeof raw !== "string") return null;
+    const trimmed = raw.trim();
+    return trimmed.length > 0 ? trimmed : null;
+  };
+
+  const optA = getOptText("A");
+  const optB = getOptText("B");
+  const optC = getOptText("C");
+  const optD = getOptText("D");
+  const optE = getOptText("E");
+  if (!optA || !optB || !optC || !optD) {
+    throw new Error(`Soal ${idClean} belum memiliki opsi A-D lengkap.`);
+  }
+
+  const categoryUpper = (item.category ?? "").trim().toUpperCase();
+  const isTkp =
+    item.question_type?.toLowerCase() === "tkp" || categoryUpper === "TKP";
+
+  const scores: OptionScores = { A: 0, B: 0, C: 0, D: 0, E: 0 };
+  let correctOption: OptionLetter = "A";
+
+  if (isTkp) {
+    for (const letter of VALID_OPTIONS) {
+      if (letter === "E" && !optE) {
+        scores.E = 0;
+        continue;
+      }
+      const rawScore = Number(optMap.get(letter)?.score ?? 1);
+      scores[letter] = Math.max(1, Math.min(5, Math.round(rawScore)));
+    }
+    let bestLetter: OptionLetter = "A";
+    let bestScore = scores.A;
+    for (const letter of VALID_OPTIONS) {
+      if (letter === "E" && !optE) continue;
+      if (scores[letter] > bestScore) {
+        bestScore = scores[letter];
+        bestLetter = letter;
+      }
+    }
+    correctOption = bestLetter;
+  } else {
+    const explicit = String(item.correct_option ?? "")
+      .trim()
+      .toUpperCase() as OptionLetter;
+    if (VALID_OPTIONS.includes(explicit) && (explicit !== "E" || Boolean(optE))) {
+      correctOption = explicit;
+    } else {
+      let bestLetter: OptionLetter = "A";
+      let bestScore = -1;
+      for (const letter of VALID_OPTIONS) {
+        if (letter === "E" && !optE) continue;
+        const s = Number(optMap.get(letter)?.score ?? 0);
+        if (s > bestScore) {
+          bestScore = s;
+          bestLetter = letter;
+        }
+      }
+      correctOption = bestLetter;
+    }
+    scores[correctOption] = 5;
+  }
+
+  const questionText = (item.question_text ?? item.question ?? "").trim();
+  if (!questionText) {
+    throw new Error(`Teks soal ${idClean} kosong.`);
+  }
+
+  const explanationText =
+    (item.explanation ?? "").trim() ||
+    "Pembahasan lengkap tersedia di web SKDCORE.";
+
+  return {
+    slug: `skdcore-${idClean}`,
+    payload: {
+      category: categoryUpper || null,
+      question_type: isTkp ? "tkp" : "standard",
+      question: questionText,
+      question_image_url: sanitizeImageUrl(item.image_url, "image_url"),
+      option_a: optA,
+      option_b: optB,
+      option_c: optC,
+      option_d: optD,
+      option_e: optE,
+      scores,
+      correct_option: correctOption,
+      explanation: explanationText,
+      explanation_image_url: sanitizeImageUrl(
+        item.explanation_image_url,
+        "explanation_image_url"
+      ),
+      duration_hours: config.duration_hours,
+      scheduled_at: null,
+      mention: config.mention,
+      mention_role_id: config.mention_role_id,
+    },
+  };
+}
+
+async function getNextRotationCategory(
+  db: D1Database
+): Promise<"TWK" | "TIU" | "TKP"> {
+  const last = await db
+    .prepare(
+      "SELECT category FROM questions WHERE slug LIKE 'skdcore-%' ORDER BY id DESC LIMIT 1"
+    )
+    .first<{ category: string | null }>();
+  const lastCat = (last?.category ?? "").trim().toUpperCase();
+  if (lastCat === "TWK") return "TIU";
+  if (lastCat === "TIU") return "TKP";
+  return "TWK";
+}
+
+async function requestSkdcoreQuestions(params: {
+  sourceUrl: string;
+  secret: string;
+  limit: number;
+  category?: string;
+  excludeIds: string[];
+}): Promise<SkdcoreFeedQuestion[]> {
+  const endpoint = `${params.sourceUrl.replace(/\/+$/, "")}/api/bot-feed`;
+  const res = await fetch(endpoint, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${params.secret}`,
+      "x-bot-secret": params.secret,
+    },
+    body: JSON.stringify({
+      limit: params.limit,
+      category: params.category,
+      exclude_ids: params.excludeIds,
+    }),
+  });
+
+  if (!res.ok) {
+    const txt = await res.text().catch(() => "");
+    throw new Error(
+      `SKDCORE API error (HTTP ${res.status}): ${txt.slice(0, 220) || res.statusText}`
+    );
+  }
+
+  const data = (await res.json()) as {
+    ok?: boolean;
+    questions?: SkdcoreFeedQuestion[];
+    error?: string;
+  };
+  if (!Array.isArray(data.questions)) {
+    throw new Error(data.error || "Format response /api/bot-feed tidak valid.");
+  }
+  return data.questions;
+}
+
+async function syncFromSkdcore(params: {
+  env: Env;
+  origin: string;
+  config: SkdcoreSyncConfig;
+  count: number;
+  explicitCategory?: "TWK" | "TIU" | "TKP";
+  categoriesQueue?: Array<"TWK" | "TIU" | "TKP">;
+}): Promise<{
+  published: Array<{ id: number; slug: string; category: string | null }>;
+  empty: boolean;
+}> {
+  const secret = params.env.SKDCORE_SYNC_SECRET?.trim();
+  if (!secret) {
+    throw new Error(
+      "Secret SKDCORE_SYNC_SECRET belum diatur di Cloudflare Worker."
+    );
+  }
+
+  const db = getDb(params.env);
+  const existingRows = await db
+    .prepare("SELECT slug FROM questions WHERE slug LIKE 'skdcore-%'")
+    .all<{ slug: string }>();
+
+  const excludeIds = existingRows.results
+    .map((r) => r.slug.replace(/^skdcore-/i, ""))
+    .filter(Boolean);
+
+  const published: Array<{ id: number; slug: string; category: string | null }> = [];
+
+  for (let i = 0; i < params.count; i++) {
+    const requestedCategory =
+      params.explicitCategory ??
+      params.categoriesQueue?.[i] ??
+      (params.config.strategy === "rotate"
+        ? await getNextRotationCategory(db)
+        : undefined);
+
+    let items = await requestSkdcoreQuestions({
+      sourceUrl: params.config.source_url,
+      secret,
+      limit: 1,
+      category: requestedCategory,
+      excludeIds,
+    });
+
+    // Fallback: if chosen rotation category has no more unused questions, pull from any category
+    if (items.length === 0 && requestedCategory && !params.explicitCategory) {
+      items = await requestSkdcoreQuestions({
+        sourceUrl: params.config.source_url,
+        secret,
+        limit: 1,
+        excludeIds,
+      });
+    }
+
+    if (items.length === 0) {
+      break;
+    }
+
+    const rawItem = items[0];
+    const { slug, payload } = convertSkdcoreFeedToPayload(rawItem, params.config);
+
+    // Extra duplicate guard
+    const dup = await db
+      .prepare("SELECT id FROM questions WHERE slug = ?")
+      .bind(slug)
+      .first<{ id: number }>();
+    if (dup) {
+      excludeIds.push(rawItem.id);
+      continue;
+    }
+
+    const res = await createAndPublishQuestion(payload, params.env, params.origin, slug);
+    excludeIds.push(rawItem.id);
+    published.push({
+      id: res.id,
+      slug: res.slug,
+      category: payload.category,
+    });
+
+    if (i + 1 < params.count) {
+      await new Promise((resolve) => setTimeout(resolve, 350));
+    }
+  }
+
+  return {
+    published,
+    empty: published.length === 0,
+  };
+}
+
+async function handleGetSkdcoreSync(
+  request: Request,
+  env: Env
+): Promise<Response> {
+  if (!(await isAuthorizedAdmin(request, env))) {
+    return jsonResponse({ error: "Unauthorized: ADMIN_SECRET tidak valid." }, 401);
+  }
+  const db = getDb(env);
+  const config = await loadSkdcoreSyncConfig(db, env);
+  const importedRow = await db
+    .prepare("SELECT COUNT(*) AS cnt FROM questions WHERE slug LIKE 'skdcore-%'")
+    .first<{ cnt: number }>();
+
+  return jsonResponse({
+    ok: true,
+    config,
+    has_secret: Boolean(env.SKDCORE_SYNC_SECRET?.trim()),
+    imported_count: importedRow?.cnt ?? 0,
+    now_in_timezone: getNowInTimeZone(config.timezone),
+  });
+}
+
+async function handleUpdateSkdcoreSync(
+  request: Request,
+  env: Env
+): Promise<Response> {
+  if (!(await isAuthorizedAdmin(request, env))) {
+    return jsonResponse({ error: "Unauthorized: ADMIN_SECRET tidak valid." }, 401);
+  }
+
+  let body: Record<string, unknown>;
+  try {
+    body = (await request.json()) as Record<string, unknown>;
+  } catch {
+    return jsonResponse({ error: "Body JSON tidak valid." }, 400);
+  }
+
+  const db = getDb(env);
+  const current = await loadSkdcoreSyncConfig(db, env);
+
+  let sourceUrl = current.source_url;
+  if (typeof body.source_url === "string") {
+    try {
+      sourceUrl = normalizeSourceUrl(body.source_url);
+    } catch (err) {
+      return jsonResponse(
+        { error: err instanceof Error ? err.message : "URL sumber tidak valid." },
+        400
+      );
+    }
+  }
+
+  let timezone = current.timezone;
+  if (typeof body.timezone === "string" && body.timezone.trim()) {
+    const tz = body.timezone.trim();
+    if (!isValidTimeZone(tz)) {
+      return jsonResponse({ error: `Zona waktu "${tz}" tidak valid.` }, 400);
+    }
+    timezone = tz;
+  }
+
+  const scheduleTimes =
+    body.schedule_times !== undefined
+      ? normalizeScheduleTimes(body.schedule_times)
+      : current.schedule_times;
+
+  const strategy: SyncStrategy = body.strategy === "any" ? "any" : "rotate";
+  const enabled =
+    typeof body.enabled === "boolean" ? body.enabled : current.enabled;
+
+  let durationHours = current.duration_hours;
+  if (body.duration_hours !== undefined) {
+    if (
+      body.duration_hours === null ||
+      body.duration_hours === "" ||
+      Number(body.duration_hours) === 0
+    ) {
+      durationHours = null;
+    } else {
+      const h = Number(body.duration_hours);
+      if (!Number.isFinite(h) || h < 1 || h > 720) {
+        return jsonResponse(
+          { error: "duration_hours harus antara 1 sampai 720 jam (atau kosong/0 untuk aktif terus)." },
+          400
+        );
+      }
+      durationHours = Math.round(h);
+    }
+  }
+
+  const mentionRaw =
+    typeof body.mention === "string" ? body.mention.trim().toLowerCase() : current.mention;
+  if (!VALID_MENTIONS.includes(mentionRaw as MentionTarget)) {
+    return jsonResponse({ error: "Mode mention tidak valid." }, 400);
+  }
+  const mentionRoleId =
+    typeof body.mention_role_id === "string"
+      ? body.mention_role_id.trim() || null
+      : body.mention_role_id === null
+      ? null
+      : current.mention_role_id;
+
+  // Mark today's already-passed slots as acknowledged on save so enabling at night won't burst past slots immediately
+  const nowLocal = getNowInTimeZone(timezone);
+  const syncedSet = new Set(current.synced_slots);
+  for (const slot of scheduleTimes) {
+    if (nowLocal.hm > slot) {
+      syncedSet.add(`${nowLocal.ymd} ${slot}`);
+    }
+  }
+
+  const nextConfig: SkdcoreSyncConfig = {
+    ...current,
+    enabled,
+    source_url: sourceUrl,
+    timezone,
+    schedule_times: scheduleTimes,
+    strategy,
+    duration_hours: durationHours,
+    mention: mentionRaw as MentionTarget,
+    mention_role_id: mentionRoleId,
+    synced_slots: Array.from(syncedSet).slice(-60),
+  };
+
+  await saveSkdcoreSyncConfig(db, nextConfig);
+  return jsonResponse({
+    ok: true,
+    config: nextConfig,
+    has_secret: Boolean(env.SKDCORE_SYNC_SECRET?.trim()),
+    now_in_timezone: nowLocal,
+  });
+}
+
+async function handleRunSkdcoreSync(
+  request: Request,
+  env: Env,
+  origin: string
+): Promise<Response> {
+  if (!(await isAuthorizedAdmin(request, env))) {
+    return jsonResponse({ error: "Unauthorized: ADMIN_SECRET tidak valid." }, 401);
+  }
+
+  let body: { count?: number; category?: string } = {};
+  try {
+    body = (await request.json()) as { count?: number; category?: string };
+  } catch {
+    // Allow empty body
+  }
+
+  const count = Math.max(1, Math.min(5, Math.round(Number(body.count ?? 1) || 1)));
+  const catUpper = typeof body.category === "string" ? body.category.trim().toUpperCase() : "";
+  const explicitCategory = ROTATION_CATEGORIES.includes(
+    catUpper as (typeof ROTATION_CATEGORIES)[number]
+  )
+    ? (catUpper as "TWK" | "TIU" | "TKP")
+    : undefined;
+
+  const db = getDb(env);
+  const config = await loadSkdcoreSyncConfig(db, env);
+  const categoriesQueue =
+    !explicitCategory && config.strategy === "rotate" && count === 3
+      ? [...ROTATION_CATEGORIES]
+      : undefined;
+
+  try {
+    const result = await syncFromSkdcore({
+      env,
+      origin,
+      config,
+      count,
+      explicitCategory,
+      categoriesQueue,
+    });
+
+    const updated: SkdcoreSyncConfig = {
+      ...config,
+      last_sync_at: new Date().toISOString(),
+      last_sync_status: result.empty ? "empty" : "ok",
+      last_sync_error: result.empty
+        ? "Tidak ada soal baru yang memenuhi syarat di SKDCORE."
+        : null,
+      last_synced_count: result.published.length,
+    };
+    await saveSkdcoreSyncConfig(db, updated);
+
+    return jsonResponse({
+      ok: true,
+      published: result.published,
+      empty: result.empty,
+      config: updated,
+    });
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message : "Gagal sinkronisasi SKDCORE.";
+    const failedConfig: SkdcoreSyncConfig = {
+      ...config,
+      last_sync_at: new Date().toISOString(),
+      last_sync_status: "error",
+      last_sync_error: errMsg,
+      last_synced_count: 0,
+    };
+    await saveSkdcoreSyncConfig(db, failedConfig).catch(() => undefined);
+    return jsonResponse({ error: errMsg, config: failedConfig }, 502);
+  }
+}
+
+async function runDueSkdcoreSync(env: Env): Promise<void> {
+  const db = getDb(env);
+  const config = await loadSkdcoreSyncConfig(db, env);
+  if (!config.enabled || !env.SKDCORE_SYNC_SECRET?.trim()) return;
+
+  const { ymd, hm } = getNowInTimeZone(config.timezone);
+  const syncedSet = new Set(config.synced_slots);
+  const dueSlots = config.schedule_times.filter(
+    (slot) => hm >= slot && !syncedSet.has(`${ymd} ${slot}`)
+  );
+
+  if (dueSlots.length === 0) return;
+
+  const origin = env.PUBLIC_URL || "https://discord-quiz-bot.iglow.workers.dev";
+  const categoriesQueue =
+    config.strategy === "rotate" && config.schedule_times.length % 3 === 0
+      ? dueSlots.map((slot) => {
+          const idx = config.schedule_times.indexOf(slot);
+          return ROTATION_CATEGORIES[(idx >= 0 ? idx : 0) % 3];
+        })
+      : undefined;
+
+  try {
+    const result = await syncFromSkdcore({
+      env,
+      origin,
+      config,
+      count: dueSlots.length,
+      categoriesQueue,
+    });
+
+    for (const slot of dueSlots) {
+      syncedSet.add(`${ymd} ${slot}`);
+    }
+
+    await saveSkdcoreSyncConfig(db, {
+      ...config,
+      synced_slots: Array.from(syncedSet).slice(-60),
+      last_sync_at: new Date().toISOString(),
+      last_sync_status: result.empty ? "empty" : "ok",
+      last_sync_error: result.empty
+        ? "Semua soal aktif di SKDCORE sudah pernah dikirim."
+        : null,
+      last_synced_count: result.published.length,
+    });
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message : String(err);
+    console.error("SKDCORE scheduled sync failed:", errMsg);
+    await saveSkdcoreSyncConfig(db, {
+      ...config,
+      last_sync_at: new Date().toISOString(),
+      last_sync_status: "error",
+      last_sync_error: errMsg,
+      last_synced_count: 0,
+    }).catch(() => undefined);
+  }
+}
+
 export default {
   async fetch(
     request: Request,
@@ -1564,6 +2275,18 @@ export default {
 
     if (request.method === "GET" && pathname === "/api/leaderboard") {
       return handleGetLeaderboard(request, env);
+    }
+
+    if (request.method === "GET" && pathname === "/api/sync/skdcore") {
+      return handleGetSkdcoreSync(request, env);
+    }
+
+    if (request.method === "PUT" && pathname === "/api/sync/skdcore") {
+      return handleUpdateSkdcoreSync(request, env);
+    }
+
+    if (request.method === "POST" && pathname === "/api/sync/skdcore/run") {
+      return handleRunSkdcoreSync(request, env, origin);
     }
 
     if (
@@ -1677,5 +2400,8 @@ export default {
     for (const row of expired.results) {
       await closeAndRecapQuestion(env, row.id);
     }
+
+    // 3. Auto-sync daily questions from SKDCORE web
+    await runDueSkdcoreSync(env);
   },
 };

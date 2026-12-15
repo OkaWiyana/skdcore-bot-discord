@@ -15,6 +15,7 @@ import {
   ExternalLink,
   FileJson,
   FileSpreadsheet,
+  Globe,
   HelpCircle,
   KeyRound,
   ListChecks,
@@ -74,25 +75,36 @@ import { Textarea } from "@/components/ui/textarea";
 import {
   buildStaggeredBatchPlan,
   cn,
-  formatUtcAsWib,
+  formatUtcInTimeZone,
+  getBrowserTimeZone,
   getCategoryHexColor,
   getDefaultStaggeredTimes,
+  getTimeZoneShortLabel,
+  getTomorrowDateInTimeZone,
+  localDateTimeToIsoUtc,
   OPTION_LETTERS,
   parseCsvToQuestions,
   SAMPLE_CSV_TEMPLATE,
   SAMPLE_JSON_TEMPLATE,
   updateTkpScoresWithSwap,
-  utcStringToWibInput,
-  wibDateTimeToIsoUtc,
+  utcStringToLocalInput,
   type LeaderboardItem,
   type MentionTarget,
   type OptionLetter,
   type QuestionItem,
   type QuestionType,
+  type SkdcoreSyncConfigState,
   type VoteItem,
 } from "@/lib/utils";
 
 const SECRET_STORAGE_KEY = "quiz_admin_secret";
+const TIMEZONE_STORAGE_KEY = "quiz_admin_timezone";
+
+const TIMEZONE_PRESETS = [
+  { value: "Asia/Makassar", label: "WITA (Bali / Makassar)" },
+  { value: "Asia/Jakarta", label: "WIB (Jakarta)" },
+  { value: "Asia/Jayapura", label: "WIT (Jayapura)" },
+] as const;
 
 const CATEGORY_PRESETS = ["TIU", "TWK", "TKP", "Umum"] as const;
 
@@ -147,9 +159,8 @@ function splitCategoryValue(raw: string): { preset: string; detail: string } {
   return { preset: "", detail: clean };
 }
 
-function getDefaultTomorrowWibDate(): string {
-  const nowPlusDay = new Date(Date.now() + 86400_000 + 7 * 3600_000);
-  return nowPlusDay.toISOString().slice(0, 10);
+function getDefaultTomorrowLocalDate(timeZone?: string): string {
+  return getTomorrowDateInTimeZone(timeZone ?? getBrowserTimeZone());
 }
 
 const INITIAL_FORM: QuizFormState = {
@@ -167,7 +178,7 @@ const INITIAL_FORM: QuizFormState = {
   notifyRoleId: "",
   durationHours: "",
   scheduleEnabled: false,
-  scheduleWib: `${getDefaultTomorrowWibDate()}T07:00`,
+  scheduleWib: `${getDefaultTomorrowLocalDate()}T07:00`,
 };
 
 export function AdminPage({ isDark, onToggleTheme }: AdminPageProps) {
@@ -177,6 +188,25 @@ export function AdminPage({ isDark, onToggleTheme }: AdminPageProps) {
   });
   const [showSecret, setShowSecret] = useState(false);
   const [isConnected, setIsConnected] = useState(false);
+
+  const browserTimeZone = useMemo(() => getBrowserTimeZone(), []);
+  const [timezonePref, setTimezonePref] = useState<string>(() => {
+    if (typeof window === "undefined") return "auto";
+    return window.localStorage.getItem(TIMEZONE_STORAGE_KEY) || "auto";
+  });
+  const activeTimeZone =
+    timezonePref === "auto" ? browserTimeZone : timezonePref;
+  const tzLabel = useMemo(
+    () => getTimeZoneShortLabel(activeTimeZone),
+    [activeTimeZone],
+  );
+
+  function handleTimezoneChange(nextPref: string) {
+    setTimezonePref(nextPref);
+    if (typeof window !== "undefined") {
+      window.localStorage.setItem(TIMEZONE_STORAGE_KEY, nextPref);
+    }
+  }
 
   const [activeTab, setActiveTab] = useState("compose");
   const [feedback, setFeedback] = useState<FeedbackBanner | null>(null);
@@ -188,6 +218,32 @@ export function AdminPage({ isDark, onToggleTheme }: AdminPageProps) {
 
   // Discord preview modal state
   const [discordPreviewOpen, setDiscordPreviewOpen] = useState(false);
+
+  // SKDCORE auto-sync state
+  const [syncLoading, setSyncLoading] = useState(false);
+  const [syncSaving, setSyncSaving] = useState(false);
+  const [syncRunning, setSyncRunning] = useState(false);
+  const [syncHasSecret, setSyncHasSecret] = useState(true);
+  const [syncImportedCount, setSyncImportedCount] = useState(0);
+  const [syncEnabled, setSyncEnabled] = useState(false);
+  const [syncSourceUrl, setSyncSourceUrl] = useState("https://www.skdcore.web.id");
+  const [syncTimezone, setSyncTimezone] = useState<string>(() => getBrowserTimeZone());
+  const [syncTimesRaw, setSyncTimesRaw] = useState("08:00, 08:10, 08:20");
+  const [syncStrategy, setSyncStrategy] = useState<"rotate" | "any">("rotate");
+  const [syncDurationHours, setSyncDurationHours] = useState("");
+  const [syncMention, setSyncMention] = useState<MentionTarget>("none");
+  const [syncMentionRoleId, setSyncMentionRoleId] = useState("");
+  const [syncMeta, setSyncMeta] = useState<{
+    last_sync_at: string | null;
+    last_sync_status: "idle" | "ok" | "empty" | "error";
+    last_sync_error: string | null;
+    last_synced_count: number;
+  }>({
+    last_sync_at: null,
+    last_sync_status: "idle",
+    last_sync_error: null,
+    last_synced_count: 0,
+  });
 
   // Batch JSON / CSV import & schedule feed
   const [batchFormat, setBatchFormat] = useState<"json" | "csv">("csv");
@@ -202,7 +258,9 @@ export function AdminPage({ isDark, onToggleTheme }: AdminPageProps) {
   const [batchTwkCount, setBatchTwkCount] = useState<number>(1);
   const [batchTkpCount, setBatchTkpCount] = useState<number>(1);
   const [batchTimesRaw, setBatchTimesRaw] = useState<string>("07:00, 12:30, 19:00");
-  const [batchStartDate, setBatchStartDate] = useState<string>(() => getDefaultTomorrowWibDate());
+  const [batchStartDate, setBatchStartDate] = useState<string>(() =>
+    getDefaultTomorrowLocalDate(),
+  );
   const [batchMention, setBatchMention] = useState<MentionTarget>("none");
   const [batchDurationHours, setBatchDurationHours] = useState<string>("");
   const [batchSubmitting, setBatchSubmitting] = useState(false);
@@ -333,10 +391,65 @@ export function AdminPage({ isDark, onToggleTheme }: AdminPageProps) {
     [leaderboardPeriod, secret],
   );
 
+  const applySyncConfigFromServer = useCallback(
+    (cfg: SkdcoreSyncConfigState) => {
+      setSyncEnabled(Boolean(cfg.enabled));
+      setSyncSourceUrl(cfg.source_url || "https://www.skdcore.web.id");
+      // When untouched (idle & disabled), adopt admin's current browser location timezone automatically
+      setSyncTimezone(
+        !cfg.enabled && cfg.last_sync_status === "idle"
+          ? activeTimeZone
+          : cfg.timezone || activeTimeZone,
+      );
+      setSyncTimesRaw((cfg.schedule_times ?? ["08:00", "08:10", "08:20"]).join(", "));
+      setSyncStrategy(cfg.strategy === "any" ? "any" : "rotate");
+      setSyncDurationHours(cfg.duration_hours ? String(cfg.duration_hours) : "");
+      setSyncMention(cfg.mention ?? "none");
+      setSyncMentionRoleId(cfg.mention_role_id ?? "");
+      setSyncMeta({
+        last_sync_at: cfg.last_sync_at ?? null,
+        last_sync_status: cfg.last_sync_status ?? "idle",
+        last_sync_error: cfg.last_sync_error ?? null,
+        last_synced_count: cfg.last_synced_count ?? 0,
+      });
+    },
+    [activeTimeZone],
+  );
+
+  const loadSkdcoreSync = useCallback(
+    async (explicitSecret?: string) => {
+      const token = (explicitSecret ?? secret).trim();
+      if (!token) return;
+      setSyncLoading(true);
+      try {
+        const res = await fetch("/api/sync/skdcore", {
+          headers: { "x-admin-secret": token },
+        });
+        const data = (await res.json()) as {
+          ok?: boolean;
+          config?: SkdcoreSyncConfigState;
+          has_secret?: boolean;
+          imported_count?: number;
+        };
+        if (res.ok && data.ok && data.config) {
+          applySyncConfigFromServer(data.config);
+          setSyncHasSecret(Boolean(data.has_secret));
+          setSyncImportedCount(data.imported_count ?? 0);
+        }
+      } catch {
+        // Non-blocking on initial connect
+      } finally {
+        setSyncLoading(false);
+      }
+    },
+    [secret, applySyncConfigFromServer],
+  );
+
   useEffect(() => {
     if (secret.trim()) {
       void loadQuestions(secret);
       void loadLeaderboard("semua", secret);
+      void loadSkdcoreSync(secret);
     }
     // Run only once on mount when secret was persisted in sessionStorage
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -356,11 +469,133 @@ export function AdminPage({ isDark, onToggleTheme }: AdminPageProps) {
   async function handleConnect() {
     const ok = await loadQuestions();
     if (ok) {
-      await loadLeaderboard(leaderboardPeriod);
+      await Promise.all([loadLeaderboard(leaderboardPeriod), loadSkdcoreSync()]);
       setFeedback({
         variant: "success",
         message: "Terhubung ke server quiz admin.",
       });
+    }
+  }
+
+  async function saveSkdcoreSync(overrideEnabled?: boolean) {
+    if (!secret.trim()) {
+      setFeedback({
+        variant: "warning",
+        message: "Masukkan Kata Sandi Admin terlebih dahulu.",
+      });
+      return;
+    }
+    const nextEnabled =
+      typeof overrideEnabled === "boolean" ? overrideEnabled : syncEnabled;
+    if (typeof overrideEnabled === "boolean") {
+      setSyncEnabled(overrideEnabled);
+    }
+    setSyncSaving(true);
+    try {
+      const durNum = Number.parseInt(syncDurationHours, 10);
+      const res = await fetch("/api/sync/skdcore", {
+        method: "PUT",
+        headers: authHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({
+          enabled: nextEnabled,
+          source_url: syncSourceUrl.trim(),
+          timezone: syncTimezone,
+          schedule_times: syncTimesRaw,
+          strategy: syncStrategy,
+          duration_hours: Number.isFinite(durNum) && durNum > 0 ? durNum : null,
+          mention: syncMention,
+          mention_role_id: syncMention === "role" ? syncMentionRoleId.trim() || null : null,
+        }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        config?: SkdcoreSyncConfigState;
+        has_secret?: boolean;
+        error?: string;
+      };
+      if (!res.ok || !data.ok || !data.config) {
+        throw new Error(data.error || "Gagal menyimpan pengaturan sync.");
+      }
+      applySyncConfigFromServer(data.config);
+      setSyncHasSecret(Boolean(data.has_secret));
+      setFeedback({
+        variant: "success",
+        message:
+          typeof overrideEnabled === "boolean"
+            ? `Penarikan otomatis SKDCORE ${data.config.enabled ? "DIAKTIFKAN" : "DIMATIKAN"} & tersimpan di server Cloudflare (${getTimeZoneShortLabel(data.config.timezone)}).`
+            : `Pengaturan sinkronisasi SKDCORE disimpan (${data.config.enabled ? "Aktif" : "Mati"} · ${getTimeZoneShortLabel(data.config.timezone)}).`,
+      });
+    } catch (error) {
+      if (typeof overrideEnabled === "boolean") {
+        setSyncEnabled(!overrideEnabled);
+      }
+      setFeedback({
+        variant: "destructive",
+        message:
+          error instanceof Error ? error.message : "Gagal menyimpan pengaturan sync.",
+      });
+    } finally {
+      setSyncSaving(false);
+    }
+  }
+
+  async function handleRunSkdcoreSyncNow(count = 1) {
+    if (!secret.trim()) {
+      setFeedback({
+        variant: "warning",
+        message: "Masukkan Kata Sandi Admin terlebih dahulu.",
+      });
+      return;
+    }
+    setSyncRunning(true);
+    try {
+      const res = await fetch("/api/sync/skdcore/run", {
+        method: "POST",
+        headers: authHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ count }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        published?: Array<{ id: number; slug: string; category: string | null }>;
+        empty?: boolean;
+        config?: SkdcoreSyncConfigState;
+        error?: string;
+      };
+      if (data.config) {
+        setSyncMeta({
+          last_sync_at: data.config.last_sync_at ?? null,
+          last_sync_status: data.config.last_sync_status ?? "idle",
+          last_sync_error: data.config.last_sync_error ?? null,
+          last_synced_count: data.config.last_synced_count ?? 0,
+        });
+      }
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error || "Gagal menarik soal dari SKDCORE.");
+      }
+      if (data.empty || !data.published?.length) {
+        setFeedback({
+          variant: "warning",
+          message:
+            "Tidak ada soal baru yang memenuhi syarat di SKDCORE (semua soal aktif sudah pernah dikirim atau belum ada pembahasan).",
+        });
+      } else {
+        const summary = data.published
+          .map((q) => `#${q.id} (${q.category || "SKD"})`)
+          .join(", ");
+        setFeedback({
+          variant: "success",
+          message: `Berhasil menarik & memposting ${data.published.length} soal (${summary}) dari SKDCORE ke Discord!`,
+        });
+        await loadQuestions();
+      }
+    } catch (error) {
+      setFeedback({
+        variant: "destructive",
+        message:
+          error instanceof Error ? error.message : "Gagal menarik soal dari SKDCORE.",
+      });
+    } finally {
+      setSyncRunning(false);
     }
   }
 
@@ -446,11 +681,11 @@ export function AdminPage({ isDark, onToggleTheme }: AdminPageProps) {
 
     let scheduledIsoUtc: string | null = null;
     if (form.scheduleEnabled) {
-      scheduledIsoUtc = wibDateTimeToIsoUtc(form.scheduleWib);
+      scheduledIsoUtc = localDateTimeToIsoUtc(form.scheduleWib, activeTimeZone);
       if (!scheduledIsoUtc) {
         setFeedback({
           variant: "destructive",
-          message: "Pilih tanggal dan jam jadwal posting (WIB) yang valid.",
+          message: `Pilih tanggal dan jam jadwal posting (${tzLabel}) yang valid.`,
         });
         return;
       }
@@ -527,7 +762,7 @@ export function AdminPage({ isDark, onToggleTheme }: AdminPageProps) {
         if (first?.status === "scheduled" && first.publish_at) {
           setFeedback({
             variant: "success",
-            message: `Soal #${first.id} masuk antrean jadwal (${formatUtcAsWib(first.publish_at)}).`,
+            message: `Soal #${first.id} masuk antrean jadwal (${formatUtcInTimeZone(first.publish_at, activeTimeZone)}).`,
           });
         } else {
           setFeedback({
@@ -604,6 +839,7 @@ export function AdminPage({ isDark, onToggleTheme }: AdminPageProps) {
         tkpPerDay: batchTkpCount,
         timesRaw: batchTimesRaw,
         startDateYmd: batchStartDate,
+        timeZone: activeTimeZone,
         defaultMention: batchMention,
         defaultDurationHours: Number.isFinite(durNum) && durNum > 0 ? durNum : null,
         randomizeFallback: true,
@@ -711,8 +947,8 @@ export function AdminPage({ isDark, onToggleTheme }: AdminPageProps) {
       durationHours: q.duration_hours ? String(q.duration_hours) : "",
       scheduleEnabled: isQueued,
       scheduleWib: isQueued
-        ? utcStringToWibInput(q.publish_at)
-        : `${getDefaultTomorrowWibDate()}T07:00`,
+        ? utcStringToLocalInput(q.publish_at, activeTimeZone)
+        : `${getDefaultTomorrowLocalDate(activeTimeZone)}T07:00`,
     });
     setEditingId(q.id);
     setActiveTab("compose");
@@ -1010,6 +1246,7 @@ export function AdminPage({ isDark, onToggleTheme }: AdminPageProps) {
         tkpPerDay: batchTkpCount,
         timesRaw: batchTimesRaw,
         startDateYmd: batchStartDate,
+        timeZone: activeTimeZone,
         defaultMention: batchMention,
         defaultDurationHours: Number.isFinite(durNum) && durNum > 0 ? durNum : null,
         randomizeFallback: false,
@@ -1032,6 +1269,7 @@ export function AdminPage({ isDark, onToggleTheme }: AdminPageProps) {
     batchTkpCount,
     batchTimesRaw,
     batchStartDate,
+    activeTimeZone,
     batchMention,
     batchDurationHours,
   ]);
@@ -1130,6 +1368,25 @@ export function AdminPage({ isDark, onToggleTheme }: AdminPageProps) {
                 Hubungkan
               </Button>
             </form>
+
+            <div className="w-full sm:w-44">
+              <Select value={timezonePref} onValueChange={handleTimezoneChange}>
+                <SelectTrigger aria-label="Pilih zona waktu" className="h-9 text-xs">
+                  <Globe className="size-3.5 text-primary shrink-0" />
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="auto">
+                    Lokasi ({getTimeZoneShortLabel(browserTimeZone)})
+                  </SelectItem>
+                  {TIMEZONE_PRESETS.map((tz) => (
+                    <SelectItem key={tz.value} value={tz.value}>
+                      {tz.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
 
             <Button
               variant="outline"
@@ -1667,7 +1924,7 @@ export function AdminPage({ isDark, onToggleTheme }: AdminPageProps) {
                                 : "text-muted-foreground hover:text-foreground",
                             )}
                           >
-                            Jadwalkan (WIB)
+                            Jadwalkan ({tzLabel})
                           </button>
                         </div>
                       </div>
@@ -1679,7 +1936,7 @@ export function AdminPage({ isDark, onToggleTheme }: AdminPageProps) {
                               htmlFor="field-schedule-wib"
                               className="text-xs text-muted-foreground"
                             >
-                              Tanggal & Jam Posting (WIB)
+                              Tanggal & Jam Posting ({tzLabel})
                             </label>
                             <Input
                               id="field-schedule-wib"
@@ -1701,11 +1958,11 @@ export function AdminPage({ isDark, onToggleTheme }: AdminPageProps) {
                               onClick={() =>
                                 setForm((p) => ({
                                   ...p,
-                                  scheduleWib: `${getDefaultTomorrowWibDate()}T07:00`,
+                                  scheduleWib: `${getDefaultTomorrowLocalDate(activeTimeZone)}T07:00`,
                                 }))
                               }
                             >
-                              Besok 07:00 WIB
+                              Besok 07:00 {tzLabel}
                             </Button>
                             <Button
                               type="button"
@@ -1714,11 +1971,11 @@ export function AdminPage({ isDark, onToggleTheme }: AdminPageProps) {
                               onClick={() =>
                                 setForm((p) => ({
                                   ...p,
-                                  scheduleWib: `${getDefaultTomorrowWibDate()}T19:00`,
+                                  scheduleWib: `${getDefaultTomorrowLocalDate(activeTimeZone)}T19:00`,
                                 }))
                               }
                             >
-                              Besok 19:00 WIB
+                              Besok 19:00 {tzLabel}
                             </Button>
                           </div>
                         </div>
@@ -1766,7 +2023,342 @@ export function AdminPage({ isDark, onToggleTheme }: AdminPageProps) {
 
           {/* TAB 2: IMPORT & JADWAL HARIAN */}
           <TabsContent value="import">
-            <div>
+            <div className="space-y-5">
+              {/* SKDCORE Auto-Sync Card */}
+              <Card>
+                <CardHeader>
+                  <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                    <div>
+                      <CardTitle className="flex items-center gap-2">
+                        <Globe className="size-5 text-primary" />
+                        Otomatisasi Harian dari Web SKDCORE
+                      </CardTitle>
+                      <CardDescription>
+                        Bot menarik soal & pembahasan secara otomatis setiap hari dari
+                        web SKDCORE tanpa input manual, menyesuaikan zona waktu lokasi kamu.
+                      </CardDescription>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {!isConnected ? (
+                        <Badge variant="outline">Belum Terhubung</Badge>
+                      ) : (
+                        <Badge variant={syncEnabled ? "success" : "secondary"}>
+                          {syncEnabled ? "Aktif Otomatis" : "Nonaktif"}
+                        </Badge>
+                      )}
+                      {isConnected && syncImportedCount > 0 && (
+                        <Badge variant="outline">
+                          {syncImportedCount} soal tersinkron
+                        </Badge>
+                      )}
+                    </div>
+                  </div>
+                </CardHeader>
+                <CardContent className="space-y-4">
+                  {!isConnected && (
+                    <Alert variant="info">
+                      <span className="text-xs leading-relaxed">
+                        Masukkan Kata Sandi Admin di kanan atas lalu klik{" "}
+                        <strong>Hubungkan</strong> untuk memuat status terbaru dari server.
+                        Pengaturan yang sudah disimpan tetap berjalan 24 jam di Cloudflare
+                        meskipun browser ditutup.
+                      </span>
+                    </Alert>
+                  )}
+                  {isConnected && !syncHasSecret && (
+                    <Alert variant="warning">
+                      <span className="text-xs leading-relaxed">
+                        Secret <code>SKDCORE_SYNC_SECRET</code> belum terpasang di Cloudflare
+                        Worker. Jalankan{" "}
+                        <code>npx wrangler secret put SKDCORE_SYNC_SECRET</code> dengan nilai
+                        yang sama dengan <code>BOT_SYNC_SECRET</code> di Vercel.
+                      </span>
+                    </Alert>
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-muted/25 p-3">
+                    <div className="space-y-0.5">
+                      <p className="text-sm font-medium">Aktifkan Penarikan Otomatis Harian</p>
+                      <p className="text-xs text-muted-foreground">
+                        Berjalan otomatis di server Cloudflare meski browser ditutup. Klik Aktif/Mati langsung menyimpan ke server.
+                      </p>
+                    </div>
+                    <div className="inline-flex rounded-lg border border-border bg-card p-0.5">
+                      <button
+                        type="button"
+                        disabled={syncSaving || syncLoading}
+                        onClick={() => void saveSkdcoreSync(false)}
+                        className={cn(
+                          "rounded-md px-3 py-1 text-xs font-medium cursor-pointer disabled:opacity-50",
+                          !syncEnabled
+                            ? "bg-muted text-foreground"
+                            : "text-muted-foreground hover:text-foreground",
+                        )}
+                      >
+                        Mati
+                      </button>
+                      <button
+                        type="button"
+                        disabled={syncSaving || syncLoading}
+                        onClick={() => void saveSkdcoreSync(true)}
+                        className={cn(
+                          "rounded-md px-3 py-1 text-xs font-medium cursor-pointer disabled:opacity-50",
+                          syncEnabled
+                            ? "bg-primary text-primary-foreground"
+                            : "text-muted-foreground hover:text-foreground",
+                        )}
+                      >
+                        Aktif
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                    <div className="space-y-1 sm:col-span-2">
+                      <label htmlFor="sync-source-url" className="text-muted-foreground">
+                        URL Hosting SKDCORE
+                      </label>
+                      <Input
+                        id="sync-source-url"
+                        value={syncSourceUrl}
+                        onChange={(e) => setSyncSourceUrl(e.target.value)}
+                        placeholder="https://www.skdcore.web.id"
+                      />
+                    </div>
+
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-muted-foreground">Zona Waktu Jadwal</span>
+                        <button
+                          type="button"
+                          onClick={() => setSyncTimezone(activeTimeZone)}
+                          className="text-[11px] font-medium text-primary hover:underline cursor-pointer"
+                        >
+                          Ikuti lokasi sekarang ({tzLabel})
+                        </button>
+                      </div>
+                      <Select value={syncTimezone} onValueChange={setSyncTimezone}>
+                        <SelectTrigger aria-label="Zona waktu sync otomatis">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {!TIMEZONE_PRESETS.some((p) => p.value === browserTimeZone) && (
+                            <SelectItem value={browserTimeZone}>
+                              Lokasi Browser ({browserTimeZone})
+                            </SelectItem>
+                          )}
+                          {TIMEZONE_PRESETS.map((tz) => (
+                            <SelectItem key={tz.value} value={tz.value}>
+                              {tz.label}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <label htmlFor="sync-times" className="text-muted-foreground">
+                          Jam Posting Harian ({getTimeZoneShortLabel(syncTimezone)})
+                        </label>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const first = syncTimesRaw.split(/[,;\s]+/)[0]?.trim();
+                              const m = /^(\d{1,2})[:.](\d{2})$/.exec(first || "");
+                              const startMin = m
+                                ? Math.min(23 * 60 + 30, Number(m[1]) * 60 + Number(m[2]))
+                                : 8 * 60;
+                              const fmt = (mins: number) =>
+                                `${String(Math.floor(mins / 60) % 24).padStart(2, "0")}:${String(mins % 60).padStart(2, "0")}`;
+                              setSyncTimesRaw(
+                                `${fmt(startMin)}, ${fmt(startMin + 10)}, ${fmt(startMin + 20)}`,
+                              );
+                              setSyncStrategy("rotate");
+                            }}
+                            className="text-[11px] font-medium text-primary hover:underline cursor-pointer"
+                          >
+                            Preset 3 Soal (Jeda 10m)
+                          </button>
+                        </div>
+                      </div>
+                      <Input
+                        id="sync-times"
+                        value={syncTimesRaw}
+                        onChange={(e) => setSyncTimesRaw(e.target.value)}
+                        placeholder="08:00, 08:10, 08:20"
+                        className="font-mono"
+                      />
+                      <p className="text-[11px] text-muted-foreground">
+                        {(() => {
+                          const slots = syncTimesRaw
+                            .split(/[,;\n]+/)
+                            .map((s) => s.trim())
+                            .filter((s) => /^\d{1,2}[:.]\d{2}$/.test(s));
+                          if (syncStrategy === "rotate" && slots.length === 3) {
+                            return `Setiap hari 3 soal: ${slots[0]} (TWK) · ${slots[1]} (TIU) · ${slots[2]} (TKP)`;
+                          }
+                          return `${Math.max(1, slots.length)} soal/hari (tiap slot dipisahkan koma, misal 08:00, 08:10, 08:20).`;
+                        })()}
+                      </p>
+                    </div>
+
+                    <div className="space-y-1">
+                      <span className="text-muted-foreground block">Urutan Ambil Kategori</span>
+                      <Select
+                        value={syncStrategy}
+                        onValueChange={(v) => setSyncStrategy(v as "rotate" | "any")}
+                      >
+                        <SelectTrigger aria-label="Pola kategori sync">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="rotate">Bergilir (TWK → TIU → TKP)</SelectItem>
+                          <SelectItem value="any">Bebas / Urut dari Paket Aktif</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+
+                    <div className="space-y-1.5 sm:col-span-2">
+                      <label htmlFor="sync-duration" className="text-muted-foreground block">
+                        Batas Waktu Menjawab / Tutup Otomatis
+                      </label>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant={syncDurationHours.trim() === "" ? "default" : "outline"}
+                          onClick={() => setSyncDurationHours("")}
+                        >
+                          Aktif Terus (Tutup Manual)
+                        </Button>
+                        {[12, 24, 48].map((h) => (
+                          <Button
+                            key={h}
+                            type="button"
+                            size="sm"
+                            variant={syncDurationHours.trim() === String(h) ? "default" : "outline"}
+                            onClick={() =>
+                              setSyncDurationHours((prev) =>
+                                prev.trim() === String(h) ? "" : String(h),
+                              )
+                            }
+                          >
+                            {h} Jam
+                          </Button>
+                        ))}
+                        <Input
+                          id="sync-duration"
+                          type="number"
+                          min={1}
+                          max={720}
+                          value={syncDurationHours}
+                          onChange={(e) => setSyncDurationHours(e.target.value)}
+                          placeholder="Kosong = Aktif terus"
+                          className="w-40 h-8 text-xs"
+                        />
+                      </div>
+                      <p className="text-[11px] text-muted-foreground">
+                        Pilih <strong>Aktif Terus (Tutup Manual)</strong> agar soal tetap terbuka sampai kamu tutup sendiri di Daftar Soal.
+                      </p>
+                    </div>
+
+                    <div className="space-y-1">
+                      <span className="text-muted-foreground block">Ping Notifikasi Discord</span>
+                      <Select
+                        value={syncMention}
+                        onValueChange={(v) => setSyncMention(v as MentionTarget)}
+                      >
+                        <SelectTrigger aria-label="Ping notifikasi sync">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="none">Tanpa Mention</SelectItem>
+                          <SelectItem value="everyone">@everyone</SelectItem>
+                          <SelectItem value="here">@here</SelectItem>
+                          <SelectItem value="role">Role Tertentu</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+
+                    {syncMention === "role" && (
+                      <div className="space-y-1">
+                        <label htmlFor="sync-role-id" className="text-muted-foreground">
+                          Discord Role ID
+                        </label>
+                        <Input
+                          id="sync-role-id"
+                          value={syncMentionRoleId}
+                          onChange={(e) => setSyncMentionRoleId(e.target.value)}
+                          placeholder="123456789012345678"
+                        />
+                      </div>
+                    )}
+                  </div>
+
+                  {syncMeta.last_sync_at && (
+                    <div className="rounded-lg border border-border bg-muted/30 px-3 py-2 text-xs text-muted-foreground space-y-0.5">
+                      <p>
+                        Sinkronisasi terakhir:{" "}
+                        <strong className="text-foreground">
+                          {formatUtcInTimeZone(syncMeta.last_sync_at, activeTimeZone)}
+                        </strong>{" "}
+                        · Status:{" "}
+                        <strong className="text-foreground">{syncMeta.last_sync_status}</strong>
+                        {syncMeta.last_synced_count > 0
+                          ? ` (${syncMeta.last_synced_count} soal terkirim)`
+                          : ""}
+                      </p>
+                      {syncMeta.last_sync_error && (
+                        <p className="text-destructive">{syncMeta.last_sync_error}</p>
+                      )}
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      type="button"
+                      onClick={() => void saveSkdcoreSync()}
+                      disabled={syncSaving || syncLoading}
+                    >
+                      {syncSaving ? (
+                        <Loader2 className="size-4 animate-spin" />
+                      ) : (
+                        <CheckCircle2 className="size-4" />
+                      )}
+                      Simpan Pengaturan Otomatis
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => void handleRunSkdcoreSyncNow(1)}
+                      disabled={syncRunning || !syncHasSecret}
+                    >
+                      {syncRunning ? (
+                        <Loader2 className="size-4 animate-spin" />
+                      ) : (
+                        <Send className="size-4" />
+                      )}
+                      Tarik 1 Soal Sekarang
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => void handleRunSkdcoreSyncNow(3)}
+                      disabled={syncRunning || !syncHasSecret}
+                    >
+                      {syncRunning ? (
+                        <Loader2 className="size-4 animate-spin" />
+                      ) : (
+                        <Send className="size-4" />
+                      )}
+                      Tarik 3 Soal (TWK+TIU+TKP)
+                    </Button>
+                  </div>
+                </CardContent>
+              </Card>
+
               <Card>
                 <CardHeader>
                   <CardTitle className="flex items-center gap-2">
@@ -1930,7 +2522,7 @@ export function AdminPage({ isDark, onToggleTheme }: AdminPageProps) {
                                   : "text-muted-foreground hover:text-foreground",
                               )}
                             >
-                              Jadwal Harian (WIB)
+                              Jadwal Harian ({tzLabel})
                             </button>
                           </div>
                         </div>
@@ -1938,7 +2530,7 @@ export function AdminPage({ isDark, onToggleTheme }: AdminPageProps) {
                         {batchScheduleMode === "daily" && (
                           <div className="space-y-3 text-xs">
                             <p className="rounded-lg border border-border/80 bg-card px-2.5 py-2 text-[11px] leading-relaxed text-muted-foreground">
-                              Jadwal otomatis menjeda jam posting (misal 07:00, 12:30, 19:00 WIB)
+                              Jadwal otomatis menjeda jam posting (misal 07:00, 12:30, 19:00 {tzLabel})
                               agar aman dari batas spam Discord sekaligus memberi jeda belajar tiap
                               sesi.
                             </p>
@@ -2075,7 +2667,7 @@ export function AdminPage({ isDark, onToggleTheme }: AdminPageProps) {
                               <div className="space-y-1 sm:col-span-2">
                                 <div className="flex items-center justify-between gap-2">
                                   <label htmlFor="batch-times-wib" className="text-muted-foreground">
-                                    Jam Rilis Berjeda (WIB)
+                                    Jam Rilis Berjeda ({tzLabel})
                                   </label>
                                   <button
                                     type="button"
@@ -2102,7 +2694,7 @@ export function AdminPage({ isDark, onToggleTheme }: AdminPageProps) {
 
                               <div className="space-y-1 sm:col-span-2">
                                 <label htmlFor="batch-start-date" className="text-muted-foreground">
-                                  Mulai Tanggal (WIB)
+                                  Mulai Tanggal ({tzLabel})
                                 </label>
                                 <Input
                                   id="batch-start-date"
@@ -2159,7 +2751,7 @@ export function AdminPage({ isDark, onToggleTheme }: AdminPageProps) {
                                       {batchPreview.summary.dailyTarget}/hari)
                                     </p>
                                     <p className="text-muted-foreground">
-                                      Jam WIB: {batchPreview.summary.effectiveTimesWib.join(" · ")}
+                                      Jam {tzLabel}: {batchPreview.summary.effectiveTimesWib.join(" · ")}
                                       {batchPreview.summary.firstRunWib
                                         ? ` (${batchPreview.summary.firstRunWib} s/d ${batchPreview.summary.lastRunWib})`
                                         : ""}
@@ -2386,7 +2978,7 @@ export function AdminPage({ isDark, onToggleTheme }: AdminPageProps) {
                               {isQueued ? (
                                 <Badge variant="warning">
                                   <CalendarClock className="size-3" />
-                                  Terjadwal: {formatUtcAsWib(q.publish_at)}
+                                  Terjadwal: {formatUtcInTimeZone(q.publish_at, activeTimeZone)}
                                 </Badge>
                               ) : (
                                 <Badge
@@ -2409,7 +3001,7 @@ export function AdminPage({ isDark, onToggleTheme }: AdminPageProps) {
                               )}
                               {!isQueued && q.closes_at && q.is_closed !== 1 && (
                                 <span className="text-xs text-muted-foreground">
-                                  Tutup: {formatUtcAsWib(q.closes_at)}
+                                  Tutup: {formatUtcInTimeZone(q.closes_at, activeTimeZone)}
                                 </span>
                               )}
                             </div>
